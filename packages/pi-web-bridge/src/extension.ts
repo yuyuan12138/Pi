@@ -4,6 +4,7 @@ import type { ExtensionAPI, MessageEndEvent, MessageStartEvent, MessageUpdateEve
 import { createBridgeServer, type BridgeServer } from "./server.ts";
 import { StreamBuffer } from "./stream.ts";
 import { readMemoryLayer, readGuardPanel, readBudgetDeep, readSystemHealth } from "./overview-data.ts";
+import { readPaperbotPanel } from "./paperbot-data.ts";
 import type { ProjectUsageRollup } from "../../pi-usage-log/project-usage.ts";
 
 /** Which surface POST /message routed to (drives the delivery decision). */
@@ -213,6 +214,8 @@ export default function webBridge(pi: ExtensionAPI) {
       overviewGuard: () => readGuardPanel(),
       overviewBudget: () => readBudgetDeep(usageRollups()),
       overviewSystem: () => readSystemHealth({ bridgeStartedAt }),
+      paperbotHtml: () => readFileSync(new URL("./paperbot.html", import.meta.url), "utf8"),
+      paperbotPanel: () => readPaperbotPanel(),
       stream: () => stream.snapshot(),
       usage7d: createUsage7dSource(log),
       log,

@@ -14,6 +14,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { createBridgeServer } from "../src/server.ts";
 import { readMemoryLayer, readGuardPanel, readBudgetDeep, readSystemHealth } from "../src/overview-data.ts";
+import { readPaperbotPanel } from "../src/paperbot-data.ts";
 
 const projectDir = resolve(process.argv[2] ?? process.cwd());
 
@@ -68,6 +69,8 @@ const server = createBridgeServer({
   overviewGuard: () => readGuardPanel(),
   overviewBudget: () => readBudgetDeep(rollups),
   overviewSystem: () => readSystemHealth({ bridgeStartedAt: Date.now() }),
+  paperbotHtml: () => readFileSync(new URL("../src/paperbot.html", import.meta.url), "utf8"),
+  paperbotPanel: () => readPaperbotPanel(),
   log: (m) => console.error(`[web-bridge] ${m}`),
 });
 

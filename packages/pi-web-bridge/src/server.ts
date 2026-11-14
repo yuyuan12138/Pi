@@ -61,6 +61,13 @@ export interface BridgeDeps {
   overviewGuard?: () => unknown;
   overviewBudget?: () => unknown;
   overviewSystem?: () => unknown;
+  /** Paper-trading panel page, served at GET /paperbot.html (absent dep -> 404). */
+  paperbotHtml?: () => string;
+  /** Paper-trading panel snapshot for GET /paperbot: fail-open reader
+   *  (src/paperbot-data.ts) over the investing team's paperbot workspace
+   *  (READ-ONLY — that tree is owned by another team). Same contract as the
+   *  overview panels: never 500, unwired -> { ok:false, note }. */
+  paperbotPanel?: () => unknown;
   /** Live in-flight assistant snapshot for GET /stream (defaults to a neutral idle snapshot). */
   stream?: () => StreamSnapshot;
   /** Coordinator projects snapshot for GET /projects (defaults to reading the real coordinator DB read-only). */
@@ -205,6 +212,23 @@ export function createBridgeServer(deps: BridgeDeps): BridgeServer {
           return sendJson(res, 200, { ok: false, generatedAt: new Date().toISOString(), note: `panel read failed (${(e as Error).message})` });
         }
       }
+    }
+    // Paper-trading panel (additive, read-only, fail-open): /paperbot is the
+    // JSON snapshot (same /projects catch-all pattern — never 500),
+    // /paperbot.html the live-served page (absent dep -> 404).
+    if (method === "GET" && path === "/paperbot") {
+      if (!deps.paperbotPanel) return sendJson(res, 200, { ok: false, generatedAt: new Date().toISOString(), note: "paperbot panel source not wired" });
+      try {
+        return sendJson(res, 200, deps.paperbotPanel());
+      } catch (e) {
+        log(`paperbot panel read failed: ${(e as Error).message}`);
+        return sendJson(res, 200, { ok: false, generatedAt: new Date().toISOString(), note: `paperbot read failed (${(e as Error).message})` });
+      }
+    }
+    if (method === "GET" && path === "/paperbot.html") {
+      const html = deps.paperbotHtml?.();
+      if (html === undefined) return sendJson(res, 404, { ok: false, error: "not found" });
+      return sendText(res, 200, html, "text/html; charset=utf-8");
     }
     if (method === "GET" && path === "/state") {
       const sf = deps.sessionFile();

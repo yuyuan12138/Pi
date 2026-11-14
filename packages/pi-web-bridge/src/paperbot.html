@@ -1,0 +1,933 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Paperbot — Paper Trading</title>
+<style>
+  /* ================================================================
+     PAPERBOT — paper-trading data page for the pi-web-bridge mission
+     control (user directive 2026-11-14: 给我一个页面展示数据). A
+     faithful port of the overview.html bento design language: dark,
+     mono-first data typography, ONE live signal color (#46e0a3),
+     amber for stale/unwired, hairline borders, tiles, no filled boxes.
+
+     Sections: STATUS strip (market session · bot heartbeats · paper
+     equity) · EQUITY (per strategy×ETF value + return vs buy-hold +
+     inline SVG sparkline, no libs) · PREMIUM monitor (513100/513500
+     price vs IOPV, z-score, entry/exit bands — honest "IOPV not
+     tracked yet" until the intraday bot records it) · POSITIONS ·
+     TRADES (latest 20, fill + fee) · BACKTEST context (paperbot ETF
+     replay + committed MA-crossover study numbers + reports list).
+
+     Data: GET /paperbot (single fail-open snapshot, read-only over
+     the investing team's paperbot workspace) + GET /state (bridge
+     liveness). Escape-first rendering: every dynamic string enters
+     via textContent only — the markup sink is never touched. Market
+     honesty: closed sessions show last-update age in amber, never
+     "live"; missing files render empty states, never blanks.
+     ================================================================ */
+  :root {
+    --bg: #07080a;
+    --raise: rgba(255, 255, 255, .024);
+    --raise-2: rgba(255, 255, 255, .05);
+    --glass: rgba(13, 15, 18, .78);
+    --line: rgba(255, 255, 255, .085);
+    --line-2: rgba(255, 255, 255, .045);
+    --t0: #e9ebee;
+    --t1: #9aa1a8;
+    --t2: #7e858d;
+    --t3: #4d535a;
+    --sig: #46e0a3;
+    --sig-dim: rgba(70, 224, 163, .42);
+    --sig-glow: 0 0 10px 0 rgba(70, 224, 163, .45);
+    --warn: #e6b45a;
+    --err: #e5726b;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
+    --tb-h: 48px;
+    --sa-t: env(safe-area-inset-top, 0px);
+    --sa-b: env(safe-area-inset-bottom, 0px);
+    --tb-full: calc(var(--tb-h) + var(--sa-t));
+    --ease: cubic-bezier(.2, .7, .2, 1);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  html { height: 100%; }
+  @supports (height: 100dvh) { html { height: 100dvh; } }
+  body {
+    min-height: 100%; overflow-x: hidden;
+    background: var(--bg); color: var(--t0);
+    font: 14px/1.6 var(--sans);
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(1100px 420px at 38% -8%, rgba(160, 190, 210, .05), transparent 62%),
+      radial-gradient(900px 500px at 108% 112%, rgba(70, 224, 163, .028), transparent 60%),
+      radial-gradient(rgba(255, 255, 255, .03) 1px, transparent 1.1px);
+    background-size: auto, auto, 22px 22px;
+  }
+  @media (prefers-reduced-motion: no-preference) { body { animation: page-in .32s ease-out backwards; } }
+  @keyframes page-in { from { opacity: 0; } }
+  ::selection { background: rgba(70, 224, 163, .22); color: var(--t0); }
+  :focus-visible { outline: 1px solid var(--sig-dim); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .09); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .09) transparent; }
+
+  /* ---------- topbar (overview.html port) ---------- */
+  #topbar {
+    height: var(--tb-h); height: var(--tb-full); display: flex; align-items: center; gap: 12px;
+    padding: 0 20px 0 24px; padding-top: var(--sa-t); border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 60;
+    background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  }
+  .wordmark {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 600; letter-spacing: .3em;
+    text-transform: uppercase; white-space: nowrap; color: var(--t0); text-decoration: none;
+  }
+  #project { font-family: var(--mono); font-size: 11px; color: var(--t2); letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+  .flex-spacer { flex: 1; }
+  .bridge { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--t2); white-space: nowrap; }
+  #updated { font-family: var(--mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--t3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #updated.warn { color: var(--warn); }
+  #pagenav { display: flex; gap: 2px; flex: none; border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .navtab {
+    display: inline-flex; align-items: center; min-height: 22px; padding: 2px 10px; border-radius: 5px;
+    font: 600 10px var(--mono); letter-spacing: .14em; text-transform: uppercase;
+    color: var(--t2); text-decoration: none; white-space: nowrap;
+    transition: color .15s var(--ease), background-color .15s var(--ease);
+  }
+  .navtab:hover { color: var(--t0); }
+  .navtab.on { color: var(--t0); background: var(--raise-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+  @media (max-width: 639px) { .navtab span { display: none; } .navtab::after { content: attr(data-short); } #project, #updated { display: none; } }
+  @media (max-width: 479px) { .wordmark { display: none; } }
+
+  /* ---------- bento grid (overview.html port) ---------- */
+  #grid {
+    position: relative; z-index: 10; max-width: 1400px; width: 100%;
+    margin: 0 auto; padding: 12px 20px calc(14px + var(--sa-b));
+    display: grid; gap: 10px;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-auto-rows: min-content;
+    align-items: stretch;
+  }
+  .tile {
+    display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    border: 1px solid var(--line-2); border-radius: 10px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, .014), rgba(255, 255, 255, 0) 120px), rgba(9, 10, 13, .66);
+    overflow: hidden;
+    transition: border-color .18s var(--ease);
+  }
+  .tile:hover { border-color: var(--line); }
+  .tile.accent { border-color: rgba(70, 224, 163, .26); }
+  .tile.accent .plate::before { background: var(--sig); box-shadow: var(--sig-glow); }
+  .tile-head {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 7px 12px 6px; border-bottom: 1px solid var(--line-2);
+  }
+  .tile-head .plate { color: var(--t1); }
+  .tile-head .plate::before { content: ""; display: inline-block; width: 5px; height: 5px; background: var(--t0); transform: rotate(45deg); margin-right: 8px; vertical-align: 1px; }
+  .tile-head .sec-count { margin-left: auto; }
+  .tile-toggle {
+    flex: none; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line-2); border-radius: 5px; background: none;
+    color: var(--t2); font: 600 11px/1 var(--mono); cursor: pointer;
+    transition: color .15s var(--ease), border-color .15s var(--ease);
+  }
+  .tile-toggle:hover { color: var(--t0); border-color: var(--line); }
+  .tile-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 12px 10px; }
+  .tile.collapsed .tile-body { display: none; }
+  .tile.collapsed { align-self: start; }
+  .tile.collapsed .tile-head { border-bottom: 0; }
+
+  #tile-status { grid-column: 1 / -1; }
+  #tile-equity { grid-column: 1 / 4; }
+  #tile-premium { grid-column: 4 / -1; }
+  #tile-positions { grid-column: 1 / 3; }
+  #tile-trades { grid-column: 3 / -1; }
+  #tile-backtest { grid-column: 1 / -1; }
+  #tile-equity .tile-body { max-height: 460px; }
+  #tile-premium .tile-body { max-height: 460px; }
+  #tile-positions .tile-body, #tile-trades .tile-body { max-height: 264px; }
+  #tile-backtest .tile-body { max-height: 320px; }
+  @media (max-width: 1279px) {
+    #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #tile-status, #tile-equity, #tile-premium, #tile-positions, #tile-trades, #tile-backtest { grid-column: auto; }
+    #tile-status, #tile-backtest { grid-column: 1 / -1; }
+  }
+  @media (max-width: 719px) {
+    #grid { grid-template-columns: 1fr; padding: 10px 12px calc(12px + var(--sa-b)); }
+    #tile-status, #tile-equity, #tile-premium, #tile-positions, #tile-trades, #tile-backtest { grid-column: 1 / -1; }
+  }
+
+  .sec-count { font-family: var(--mono); font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--t2); font-variant-numeric: tabular-nums; }
+  .plate {
+    font-family: var(--mono); font-size: 9.5px; font-weight: 600;
+    letter-spacing: .17em; text-transform: uppercase; color: var(--t2);
+  }
+  .empty { color: var(--t2); text-align: center; padding: 22px 0; font-size: 12px; letter-spacing: .01em; font-family: var(--mono); }
+  .note { font-family: var(--mono); font-size: 10px; letter-spacing: .04em; color: var(--warn); padding: 4px 0; overflow-wrap: break-word; }
+  .note.dim { color: var(--t3); }
+
+  /* ---------- status strip: instrument cells ---------- */
+  .cluster { display: flex; align-items: stretch; flex-wrap: wrap; row-gap: 0; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line-2); }
+  .cluster::-webkit-scrollbar { display: none; }
+  .cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; flex: 1 1 auto; min-width: 96px; padding: 8px 14px 9px 0; border-right: 1px solid var(--line-2); margin-right: 14px; }
+  .cell:last-child { border-right: 0; margin-right: 0; }
+  .cell .val { font-family: var(--mono); font-size: 12.5px; font-weight: 500; line-height: 17px; color: var(--t0); letter-spacing: .01em; font-variant-numeric: tabular-nums; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cell .val.cl-sig { color: var(--sig); }
+  .cell .val.cl-warn { color: var(--warn); }
+  .cell .val.cl-dim { color: var(--t2); }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--t3); transition: background-color .35s var(--ease); display: inline-block; }
+  .dot.running { background: var(--sig); box-shadow: var(--sig-glow); }
+  .dot.blocked { background: var(--warn); box-shadow: 0 0 9px 0 rgba(230, 180, 90, .4); }
+
+  /* ---------- equity cards ---------- */
+  #eq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 8px; }
+  .eq-card { border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px 7px; display: flex; flex-direction: column; gap: 4px; min-width: 0; transition: border-color .18s var(--ease), background-color .18s var(--ease); }
+  .eq-card:hover { background: var(--raise); border-color: var(--line); }
+  .eq-card .eq-head { display: flex; align-items: baseline; gap: 6px; }
+  .eq-card .eq-strat { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--t0); letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .eq-card .eq-sym { font-family: var(--mono); font-size: 9.5px; color: var(--t2); letter-spacing: .08em; flex: none; }
+  .eq-card .eq-val { font-family: var(--mono); font-size: 14px; color: var(--t0); font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+  .eq-card .eq-ret { font-family: var(--mono); font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--t2); }
+  .eq-card .eq-ret .pos { color: var(--sig); }
+  .eq-card .eq-ret .neg { color: var(--err); }
+  .eq-card .eq-ret .vs { color: var(--t3); }
+  .eq-card .eq-state { font-family: var(--mono); font-size: 9px; letter-spacing: .1em; text-transform: uppercase; color: var(--t3); }
+  .eq-card .eq-state.hold { color: var(--sig); }
+  .eq-card .eq-state.pending { color: var(--warn); }
+  .spark { width: 100%; height: 40px; display: block; margin-top: 2px; }
+  .spark polyline { fill: none; stroke: var(--sig); stroke-width: 1.4; }
+  .spark circle { fill: var(--sig); }
+  .spark.flat polyline { stroke: var(--t3); }
+
+  /* ---------- premium monitor ---------- */
+  .pm-card { border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px 9px; margin: 6px 0; display: flex; flex-direction: column; gap: 5px; }
+  .pm-head { display: flex; align-items: baseline; gap: 8px; }
+  .pm-head .pm-sym { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--t0); }
+  .pm-head .pm-price { margin-left: auto; font-family: var(--mono); font-size: 14px; color: var(--t0); font-variant-numeric: tabular-nums; }
+  .pm-head .pm-asof { font-family: var(--mono); font-size: 9.5px; color: var(--t3); }
+  .kv { display: flex; align-items: baseline; gap: 10px; font-family: var(--mono); font-size: 11px; padding: 2px 0; min-width: 0; }
+  .kv .k { color: var(--t2); flex: none; letter-spacing: .04em; }
+  .kv .v { color: var(--t0); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kv .v.cl-sig { color: var(--sig); }
+  .kv .v.cl-warn { color: var(--warn); }
+  .kv .v.cl-err { color: var(--err); }
+  .kv .v.cl-dim { color: var(--t2); }
+  .pm-band { display: flex; align-items: center; gap: 6px; margin-top: 3px; height: 14px; }
+  .pm-band .band-track { position: relative; flex: 1; height: 3px; border-radius: 2px; background: linear-gradient(90deg, rgba(70,224,163,.5), rgba(70,224,163,.08) 30%, rgba(70,224,163,.08) 70%, rgba(229,114,107,.5)); }
+  .pm-band .band-needle { position: absolute; top: -4px; width: 2px; height: 11px; background: var(--t0); border-radius: 1px; transition: left .5s var(--ease); }
+  .pm-band .band-lab { font-family: var(--mono); font-size: 8.5px; letter-spacing: .08em; color: var(--t3); text-transform: uppercase; flex: none; }
+
+  /* ---------- data tables ---------- */
+  table.data { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .table-wrap { overflow-x: auto; scrollbar-width: thin; }
+  table.data th { text-align: left; font-weight: 600; font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--t3); padding: 3px 8px 4px 0; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+  table.data td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line-2); color: var(--t1); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  table.data tr:last-child td { border-bottom: 0; }
+  table.data td.num, table.data th.num { text-align: right; }
+  table.data td.cl-sig { color: var(--sig); }
+  table.data td.cl-warn { color: var(--warn); }
+  table.data td.cl-err { color: var(--err); }
+  table.data td.cl-t0 { color: var(--t0); }
+  .side-buy { color: var(--sig); }
+  .side-sell { color: var(--err); }
+
+  /* ---------- backtest context ---------- */
+  .bt-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 899px) { .bt-cols { grid-template-columns: 1fr; } }
+  .bt-block { min-width: 0; }
+  .bt-block .bt-title { font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--t2); padding: 4px 0 5px; }
+  .bt-block .bt-sub { font-family: var(--mono); font-size: 9.5px; color: var(--t3); padding: 2px 0; letter-spacing: .04em; overflow-wrap: break-word; }
+  .reports-line { font-family: var(--mono); font-size: 10px; color: var(--t2); padding: 6px 0 0; border-top: 1px solid var(--line-2); margin-top: 10px; overflow-wrap: break-word; }
+  .reports-line .rname { color: var(--t1); }
+
+  #foot { grid-column: 1 / -1; text-align: center; font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--t3); padding: 6px 0 2px; }
+</style>
+</head>
+<body>
+<header id="topbar">
+  <a class="wordmark" href="index.html">Paperbot</a>
+  <nav id="pagenav" aria-label="Pages">
+    <a class="navtab" href="index.html" data-short="Control"><span>Mission Control</span></a>
+    <a class="navtab" href="overview.html" data-short="Over"><span>Overview</span></a>
+    <a class="navtab on" href="paperbot.html" data-short="Paper" aria-current="page"><span>Paperbot</span></a>
+  </nav>
+  <span id="project" class="mono">&mdash;</span>
+  <span class="flex-spacer"></span>
+  <span id="updated" title="last successful refresh">&mdash;</span>
+  <span class="bridge"><span class="dot" id="bridge-dot"></span><span id="bridge-status" class="mono">connecting</span></span>
+</header>
+
+<main id="grid">
+
+  <!-- 1. STATUS: market session · bot heartbeats · paper equity -->
+  <section class="tile" id="tile-status" aria-label="Status">
+    <header class="tile-head">
+      <span class="plate">Status</span>
+      <span class="sec-count" id="st-note"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-status" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="status-body">
+      <div class="cluster" id="status-cluster">
+        <div class="cell"><span class="plate">Market · CST</span><div class="val" id="st-market">&mdash;</div></div>
+        <div class="cell"><span class="plate">Daily bot</span><div class="val" id="st-daily">&mdash;</div></div>
+        <div class="cell"><span class="plate">15-min bot</span><div class="val" id="st-intraday">&mdash;</div></div>
+        <div class="cell"><span class="plate">Paper equity</span><div class="val tnum" id="st-equity">&mdash;</div></div>
+        <div class="cell"><span class="plate">Positions</span><div class="val" id="st-positions">&mdash;</div></div>
+        <div class="cell"><span class="plate">Trades</span><div class="val" id="st-trades">&mdash;</div></div>
+      </div>
+      <div id="st-warn" class="note" hidden></div>
+    </div>
+  </section>
+
+  <!-- 2. EQUITY: per strategy×ETF value + return vs buy-hold + sparkline -->
+  <section class="tile" id="tile-equity" aria-label="Equity">
+    <header class="tile-head">
+      <span class="plate">Equity &middot; strategy &times; ETF</span>
+      <span class="sec-count" id="eq-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-equity" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="eq-body">
+      <div id="eq-grid"></div>
+    </div>
+  </section>
+
+  <!-- 3. PREMIUM monitor: 513100/513500 price vs IOPV, z, bands -->
+  <section class="tile accent" id="tile-premium" aria-label="QDII premium monitor">
+    <header class="tile-head">
+      <span class="plate">Premium &middot; QDII</span>
+      <span class="sec-count" id="pm-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-premium" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="pm-body">
+      <div id="pm-box"></div>
+    </div>
+  </section>
+
+  <!-- 4. POSITIONS: what each strategy holds, entry vs current -->
+  <section class="tile" id="tile-positions" aria-label="Positions">
+    <header class="tile-head">
+      <span class="plate">Positions</span>
+      <span class="sec-count" id="pos-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-positions" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="pos-body">
+      <div id="pos-box"></div>
+    </div>
+  </section>
+
+  <!-- 5. TRADES: latest 20, fill prices + fees -->
+  <section class="tile" id="tile-trades" aria-label="Trades">
+    <header class="tile-head">
+      <span class="plate">Trades &middot; latest 20</span>
+      <span class="sec-count" id="tr-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-trades" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="tr-body">
+      <div id="tr-box"></div>
+    </div>
+  </section>
+
+  <!-- 6. BACKTEST context: paperbot replay + committed study + reports -->
+  <section class="tile" id="tile-backtest" aria-label="Backtest context">
+    <header class="tile-head">
+      <span class="plate">Backtest context</span>
+      <span class="sec-count" id="bt-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-backtest" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="bt-body">
+      <div id="bt-box"></div>
+    </div>
+  </section>
+
+  <div id="foot">paper &middot; simulated money only &middot; auto-refresh 5&ndash;20s &middot; <span id="foot-updated">&mdash;</span></div>
+</main>
+
+<script>
+"use strict";
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  };
+
+  // ---------- shared state ----------
+  const S = {
+    down: false,        // /state unreachable
+    state: null,        // GET /state payload
+    panel: null,        // GET /paperbot payload
+    lastOk: 0,          // last successful /paperbot poll (epoch ms)
+    tick: 0,            // bumped every 30s so relative ages re-render
+  };
+
+  // Relative on purpose (same convention as the other pages): when served
+  // under a sub-path, a leading slash would resolve against the domain root.
+  async function api(path) {
+    const r = await fetch(path.replace(/^\/+/, ""));
+    let body = null;
+    try { body = await r.json(); } catch { /* empty body */ }
+    return { ok: r.ok, body };
+  }
+  function withInFlight(fn) {
+    let busy = false;
+    return async (...args) => {
+      if (busy) return;
+      busy = true;
+      try { await fn(...args); } finally { busy = false; }
+    };
+  }
+
+  // ---------- formatting helpers ----------
+  function relTime(ts) {
+    if (!ts) return "";
+    const t = typeof ts === "number" ? ts : Date.parse(ts);
+    if (!Number.isFinite(t)) return "";
+    const s = Math.max(0, (Date.now() - t) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  }
+  function fmtAge(sec) {
+    if (!Number.isFinite(sec)) return "";
+    if (sec < 90) return `${Math.round(sec)}s ago`;
+    if (sec < 5400) return `${Math.round(sec / 60)}m ago`;
+    if (sec < 129600) return `${Math.round(sec / 3600)}h ago`;
+    return `${Math.round(sec / 86400)}d ago`;
+  }
+  function fmtMoney(n) {
+    if (!Number.isFinite(n)) return "—";
+    const neg = n < 0;
+    const abs = Math.abs(n);
+    const s = abs >= 100 ? abs.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : abs.toFixed(2);
+    return `${neg ? "-" : ""}¥${s}`;
+  }
+  function fmtPct(n, digits = 2) {
+    if (!Number.isFinite(n)) return "—";
+    return `${n > 0 ? "+" : ""}${n.toFixed(digits)}%`;
+  }
+  function fmtPx(n) {
+    return Number.isFinite(n) ? n.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") : "—";
+  }
+  function setCell(id, text, cls) {
+    const e = $(id);
+    if (!e || e.textContent === text) { if (e && cls !== undefined) e.className = `val ${cls}`; return; }
+    e.textContent = text;
+    if (cls !== undefined) e.className = `val ${cls}`;
+  }
+  // Shared degrade helper: a payload with ok:false renders an honest note.
+  function panelNote(payload) {
+    return payload && payload.ok === false ? String(payload.note ?? "degraded") : null;
+  }
+
+  // ---------- inline SVG sparkline (createElementNS only — no markup sink) ----------
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function sparkline(values) {
+    const w = 240, h = 40, pad = 2;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("class", "spark");
+    const vals = (values ?? []).filter((v) => Number.isFinite(v));
+    if (!vals.length) { svg.classList.add("flat"); return svg; }
+    const min = Math.min(...vals), max = Math.max(...vals);
+    const span = max - min;
+    const x = (i) => vals.length === 1 ? w / 2 : pad + (i * (w - 2 * pad)) / (vals.length - 1);
+    const y = (v) => span > 0 ? pad + (1 - (v - min) / span) * (h - 2 * pad) : h / 2;
+    const pts = vals.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+    const line = document.createElementNS(SVG_NS, "polyline");
+    line.setAttribute("points", pts);
+    if (span <= 0) svg.classList.add("flat"); // honest flat line for a flat curve
+    svg.append(line);
+    const dot = document.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("cx", String(x(vals.length - 1)));
+    dot.setAttribute("cy", String(y(vals[vals.length - 1])));
+    dot.setAttribute("r", "2");
+    svg.append(dot);
+    return svg;
+  }
+
+  // ---------- pollers ----------
+  async function pollState() {
+    try {
+      const { ok, body } = await api("state");
+      S.down = !ok;
+      S.state = ok ? body : null;
+    } catch { S.down = true; S.state = null; }
+    renderBridge();
+  }
+
+  async function pollPanel() {
+    try {
+      const { ok, body } = await api("paperbot");
+      if (ok && body) { S.panel = body; S.lastOk = Date.now(); }
+      else if (body && body.ok === false) { S.panel = body; }
+    } catch { /* keep last panel; the stamp shows staleness */ }
+    renderAll();
+  }
+
+  // ---------- renderers ----------
+  function renderBridge() {
+    const dot = $("#bridge-dot"), txt = $("#bridge-status");
+    if (!dot || !txt) return;
+    txt.textContent = S.down ? "bridge offline" : "bridge up";
+    dot.className = `dot ${S.down ? "blocked" : "running"}`;
+    $("#project").textContent = S.state?.project ?? "—";
+  }
+
+  function renderStamp() {
+    const e = $("#updated");
+    if (!e) return;
+    const stale = Date.now() - S.lastOk > 90000;
+    e.textContent = S.lastOk ? `updated ${relTime(S.lastOk)}` : "—";
+    e.className = stale ? "warn" : "";
+    $("#foot-updated").textContent = e.textContent;
+  }
+
+  function panelData() { return S.panel && S.panel.ok === true ? S.panel : null; }
+
+  function renderStatus() {
+    const p = panelData();
+    const warn = $("#st-warn");
+    warn.textContent = "";
+    warn.hidden = true;
+    if (!p) {
+      const note = S.panel && S.panel.ok === false ? String(S.panel.note ?? "panel degraded") : "waiting for /paperbot…";
+      ["#st-market", "#st-daily", "#st-intraday", "#st-equity", "#st-positions", "#st-trades"].forEach((id) => setCell(id, "—", "cl-dim"));
+      warn.textContent = note;
+      warn.hidden = false;
+      $("#st-note").textContent = "";
+      return;
+    }
+    // market cell: session state; amber when closed (honest — never "live")
+    const m = p.market ?? {};
+    setCell("#st-market", m.label ?? "—", m.open ? "cl-sig" : "cl-warn");
+    // daily bot heartbeat
+    const d = p.daily;
+    if (d && d.ok === true) {
+      const ageTxt = d.ageSec !== null ? fmtAge(d.ageSec) : (d.updated ?? "unknown");
+      // amber when the heartbeat is older than 35 min during an open session
+      const staleWhileOpen = m.open && d.ageSec !== null && d.ageSec > 2100;
+      setCell("#st-daily", ageTxt, staleWhileOpen ? "cl-warn" : "cl-sig");
+    } else if (d && d.exists === false) {
+      setCell("#st-daily", "not initialized", "cl-warn");
+    } else {
+      setCell("#st-daily", "unreadable", "cl-warn");
+    }
+    // intraday bot heartbeat (may be unwired — honest)
+    const i = p.intraday;
+    if (i && i.ok === true) {
+      setCell("#st-intraday", i.updated ? relTime(i.updated) : "wired", "cl-sig");
+    } else {
+      setCell("#st-intraday", "not wired", "cl-dim");
+    }
+    // paper equity: sum of all latest account values
+    let total = null, nAcc = 0;
+    if (d && d.ok === true) {
+      const last = d.equity.series[d.equity.series.length - 1];
+      if (last) {
+        const vals = Object.values(last.accounts);
+        nAcc = vals.length;
+        total = vals.reduce((a, b) => a + b, 0);
+      }
+    }
+    setCell("#st-equity", total !== null ? fmtMoney(total) : "—", "tnum");
+    $("#st-equity").title = total !== null ? `${nAcc} accounts (strategies + benchmarks) at last mark` : "";
+    // positions + trades counts
+    let nPos = 0, pend = 0;
+    if (d && d.ok === true) {
+      for (const a of d.accounts) { if ((a.shares ?? 0) > 0) nPos++; if (a.pendingAction) pend++; }
+      const tr = d.trades;
+      setCell("#st-trades", `${tr.total}`, tr.total > 0 ? "cl-sig" : "cl-dim");
+    } else {
+      setCell("#st-trades", "—", "cl-dim");
+    }
+    setCell("#st-positions", nPos > 0 ? `${nPos}` : "0", nPos > 0 ? "cl-sig" : "cl-dim");
+    $("#st-positions").title = pend ? `${pend} pending signal${pend === 1 ? "" : "s"}` : "";
+    // header count + degradation notes (schema drift, etc.)
+    const notes = [];
+    if (d && d.ok === true && d.schemaNote) notes.push(d.schemaNote);
+    if (d && d.ok === true && d.calendarApproximated) notes.push("calendar approximated");
+    const iNote = panelNote(p.intraday);
+    if (iNote) notes.push(iNote);
+    $("#st-note").textContent = d && d.ok === true ? `${d.kind ?? "live"} · schema v${d.schemaVersion ?? "?"}` : "";
+    if (notes.length) { warn.textContent = notes.join(" · "); warn.hidden = false; }
+  }
+
+  function accountState(a) {
+    if (!a) return { text: "—", cls: "" };
+    if ((a.shares ?? 0) > 0) return { text: `holding ${a.shares} sh @ ${fmtPx(a.avgCost)}`, cls: "hold" };
+    if (a.pendingAction) return { text: `pending ${a.pendingAction} (sig ${a.pendingSigBar ?? "?"})`, cls: "pending" };
+    return { text: "waiting for signal", cls: "" };
+  }
+
+  function renderEquity() {
+    const box = $("#eq-grid");
+    box.textContent = "";
+    const p = panelData();
+    const d = p?.daily;
+    const note = panelNote(p?.daily);
+    if (!d || d.ok !== true) {
+      box.append(el("div", "empty", note ?? "daily bot state unavailable"));
+      $("#eq-count").textContent = "";
+      return;
+    }
+    // strategy×symbol cards from accounts (benchmarks excluded — they anchor the comparison)
+    const strat = d.accounts.filter((a) => !a.isBenchmark);
+    const bench = new Map(d.accounts.filter((a) => a.isBenchmark).map((a) => [a.symbol, a]));
+    if (!strat.length) { box.append(el("div", "empty", "no strategy accounts in state")); $("#eq-count").textContent = ""; return; }
+    const seriesByKey = new Map();
+    for (const pt of d.equity.series) {
+      for (const [k, v] of Object.entries(pt.accounts)) {
+        if (!seriesByKey.has(k)) seriesByKey.set(k, []);
+        seriesByKey.get(k).push(v);
+      }
+    }
+    const first = d.equity.series[0];
+    for (const a of strat) {
+      const card = el("div", "eq-card");
+      const head = el("div", "eq-head");
+      head.append(el("span", "eq-strat", a.strategy), el("span", "eq-sym", a.symbol ?? ""));
+      card.append(head);
+      card.append(el("div", "eq-val", fmtMoney(a.value)));
+      // since-start return + vs benchmark (same-symbol buy-hold)
+      const retLine = el("div", "eq-ret");
+      const key = a.key;
+      const s = seriesByKey.get(key) ?? [];
+      const start = s.length ? s[0] : null;
+      const cur = s.length ? s[s.length - 1] : null;
+      let ret = null;
+      if (start !== null && cur !== null && start > 0) ret = (cur / start - 1) * 100;
+      const retSpan = el("span", ret === null ? "" : ret >= 0 ? "pos" : "neg", ret === null ? "n/a" : fmtPct(ret));
+      retLine.append(retSpan);
+      const b = bench.get(a.symbol);
+      const bs = b ? (seriesByKey.get(b.key) ?? []) : [];
+      if (b && bs.length >= 1 && start !== null) {
+        const bStart = bs[0], bCur = bs[bs.length - 1];
+        const bRet = bStart > 0 ? (bCur / bStart - 1) * 100 : null;
+        if (ret !== null && bRet !== null) {
+          const delta = ret - bRet;
+          retLine.append(el("span", "vs", ` vs BAH ${fmtPct(bRet)} (`), el("span", delta >= 0 ? "pos" : "neg", `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}pp`), el("span", "vs", ")"));
+        } else {
+          retLine.append(el("span", "vs", " vs BAH n/a"));
+        }
+      }
+      card.append(retLine);
+      card.append(sparkline(s));
+      const st = accountState(a);
+      card.append(el("div", `eq-state ${st.cls}`, st.text));
+      box.append(card);
+    }
+    $("#eq-count").textContent = `${strat.length} accts · ${d.equity.points} marks${first ? ` since ${first.ts?.slice(0, 10) ?? "?"}` : ""}`;
+  }
+
+  function renderPremium() {
+    const box = $("#pm-box");
+    box.textContent = "";
+    const p = panelData();
+    const pm = p?.premium;
+    $("#pm-count").textContent = "";
+    if (!pm || pm.ok !== true) {
+      box.append(el("div", "empty", panelNote(pm) ?? "premium monitor unavailable"));
+      return;
+    }
+    $("#pm-count").textContent = pm.note ? "est" : "live";
+    for (const r of pm.symbols) {
+      const card = el("div", "pm-card");
+      const head = el("div", "pm-head");
+      head.append(el("span", "pm-sym", r.symbol));
+      head.append(el("span", "pm-asof", r.asOf ? `as of ${r.asOf}` : ""));
+      head.append(el("span", "pm-price", fmtPx(r.price)));
+      card.append(head);
+      const kvRow = (k, v, cls) => {
+        const row = el("div", "kv");
+        row.append(el("span", "k", k));
+        row.append(el("span", `v ${cls ?? ""}`, v));
+        return row;
+      };
+      card.append(kvRow("IOPV", r.iopv !== null ? fmtPx(r.iopv) : "not tracked", r.iopv !== null ? "" : "cl-dim"));
+      card.append(kvRow("premium", r.premiumPct !== null ? fmtPct(r.premiumPct) : "—", r.premiumPct === null ? "cl-dim" : r.premiumPct > 1 ? "cl-err" : r.premiumPct < -1 ? "cl-sig" : ""));
+      card.append(kvRow("z-score", r.zScore !== null ? r.zScore.toFixed(2) : "—", r.zScore === null ? "cl-dim" : Math.abs(r.zScore) >= 2 ? "cl-warn" : ""));
+      card.append(kvRow("realized vol 20d", r.realizedVolPct !== null ? `${r.realizedVolPct.toFixed(2)}% ann.` : "—", ""));
+      if (r.bands) {
+        card.append(kvRow("entry band", `≤ ${r.bands.entryLow} … ${r.bands.entryHigh}`, "cl-sig"));
+        card.append(kvRow("exit band", `≥ ${r.bands.exitLow} … ${r.bands.exitHigh}`, "cl-err"));
+        const band = el("div", "pm-band");
+        band.append(el("span", "band-lab", "entry"));
+        const track = el("span", "band-track");
+        const needle = el("span", "band-needle");
+        // needle position: map z (-3..3) onto the track
+        const zc = Math.max(-3, Math.min(3, r.zScore ?? 0));
+        needle.style.left = `${(((zc + 3) / 6) * 100).toFixed(1)}%`;
+        track.append(needle);
+        band.append(track);
+        band.append(el("span", "band-lab", "exit"));
+        card.append(band);
+      }
+      if (r.note) card.append(el("div", "note", r.note));
+      box.append(card);
+    }
+    if (pm.note) box.append(el("div", "note dim", pm.note));
+  }
+
+  function renderPositions() {
+    const box = $("#pos-box");
+    box.textContent = "";
+    const p = panelData();
+    const d = p?.daily;
+    $("#pos-count").textContent = "";
+    if (!d || d.ok !== true) {
+      box.append(el("div", "empty", panelNote(d) ?? "daily bot state unavailable"));
+      return;
+    }
+    const held = d.accounts.filter((a) => (a.shares ?? 0) > 0 || a.pendingAction);
+    const nHeld = d.accounts.filter((a) => (a.shares ?? 0) > 0).length;
+    const nPend = d.accounts.filter((a) => a.pendingAction).length;
+    if (!held.length) {
+      box.append(el("div", "empty", "no positions — all strategy accounts at 100% cash, awaiting the first signal"));
+      $("#pos-count").textContent = "0 held";
+      return;
+    }
+    const t = el("table", "data");
+    const thead = el("thead");
+    const hr = el("tr");
+    for (const [label, num] of [["Account", 0], ["Sym", 0], ["Shares", 1], ["Entry", 1], ["Last", 1], ["Value", 1], ["Pending", 0]]) {
+      const th = el("th", num ? "num" : "", label);
+      hr.append(th);
+    }
+    thead.append(hr);
+    t.append(thead);
+    const tb = el("tbody");
+    for (const a of held) {
+      const tr = el("tr");
+      const td = (text, cls) => tr.append(el("td", cls, text));
+      td(a.key, "cl-t0");
+      td(a.symbol ?? "—");
+      td(String(a.shares ?? 0), "num");
+      td(fmtPx(a.avgCost), "num");
+      td(fmtPx(a.price), "num");
+      td(fmtMoney(a.value), "num");
+      td(a.pendingAction ? `${a.pendingAction} @ ${a.pendingSigBar ?? "?"}` : "—", a.pendingAction ? "cl-warn" : "");
+      tb.append(tr);
+    }
+    t.append(tb);
+    const wrap = el("div", "table-wrap");
+    wrap.append(t);
+    box.append(wrap);
+    // honest count: shares held vs pending signals (a pending buy is NOT an open position)
+    $("#pos-count").textContent = `${nHeld} held · ${nPend} pending`;
+  }
+
+  function renderTrades() {
+    const box = $("#tr-box");
+    box.textContent = "";
+    const p = panelData();
+    const d = p?.daily;
+    $("#tr-count").textContent = "";
+    if (!d || d.ok !== true) {
+      box.append(el("div", "empty", panelNote(d) ?? "daily bot state unavailable"));
+      return;
+    }
+    const tr = d.trades;
+    $("#tr-count").textContent = tr.total ? `${tr.total} total` : "0 total";
+    if (!tr.latest.length) {
+      box.append(el("div", "empty", `no trades yet — first fills expected after ${p.market?.next ?? "the next session"}`));
+      return;
+    }
+    const t = el("table", "data");
+    t.setAttribute("role", "table");
+    const thead = el("thead");
+    const hr = el("tr");
+    for (const [label, num] of [["Time", 0], ["Account", 0], ["Side", 0], ["Shares", 1], ["Fill", 1], ["Raw", 1], ["Fee≈", 1], ["Sig bar", 0]]) {
+      hr.append(el("th", num ? "num" : "", label));
+    }
+    thead.append(hr);
+    t.append(thead);
+    const tb = el("tbody");
+    for (const x of tr.latest) {
+      const row = el("tr");
+      const td = (text, cls) => row.append(el("td", cls, text));
+      td(x.ts ? x.ts.replace("T", " ").slice(0, 19) : "—");
+      td(x.account ?? "—", "cl-t0");
+      td(x.side ?? "—", x.side === "buy" ? "side-buy" : x.side === "sell" ? "side-sell" : "");
+      td(x.shares !== null ? String(x.shares) : "—", "num");
+      td(fmtPx(x.priceFill), "num");
+      td(fmtPx(x.priceRaw), "num");
+      td(x.fee !== null && x.fee !== undefined ? Number(x.fee).toFixed(4) : "—", "num");
+      td(x.sigBar ?? "—");
+      tb.append(row);
+    }
+    t.append(tb);
+    const wrap = el("div", "table-wrap");
+    wrap.append(t);
+    box.append(wrap);
+  }
+
+  function renderBacktest() {
+    const box = $("#bt-box");
+    box.textContent = "";
+    const p = panelData();
+    if (!p) { box.append(el("div", "empty", "waiting for /paperbot…")); $("#bt-count").textContent = ""; return; }
+    const cols = el("div", "bt-cols");
+
+    // (a) paperbot's own ETF replay (committed numbers, same strategies/universe)
+    const left = el("div", "bt-block");
+    left.append(el("div", "bt-title", "Paperbot ETF replay · 2020-01-01 → 2026-12-31"));
+    const replay = p.replay;
+    if (replay && replay.ok === true && replay.rows.length) {
+      const t = el("table", "data");
+      const thead = el("thead");
+      const hr = el("tr");
+      for (const [label, num] of [["Strategy", 0], ["ETF", 0], ["Total", 1], ["CAGR", 1], ["MaxDD", 1], ["Final", 1]]) {
+        hr.append(el("th", num ? "num" : "", label));
+      }
+      thead.append(hr);
+      t.append(thead);
+      const tb = el("tbody");
+      for (const r of replay.rows) {
+        const row = el("tr");
+        const td = (text, cls) => row.append(el("td", cls, text));
+        td(r.strategy, r.strategy === "bah" ? "" : "cl-t0");
+        td(r.symbol);
+        const neg = String(r.total).trim().startsWith("-");
+        td(r.total, r.strategy === "bah" ? "" : neg ? "cl-err" : "cl-sig");
+        td(r.cagr, "num");
+        td(r.maxDd, "num");
+        td(r.finalEquity, "num");
+        tb.append(row);
+      }
+      t.append(tb);
+      const wrap = el("div", "table-wrap");
+      wrap.append(t);
+      left.append(wrap);
+    } else {
+      left.append(el("div", "empty", panelNote(replay) ?? "replay report unavailable"));
+    }
+    cols.append(left);
+
+    // (b) committed MA-crossover study (index-level context)
+    const right = el("div", "bt-block");
+    right.append(el("div", "bt-title", "MA-crossover study · 沪深300 index"));
+    const study = p.study;
+    if (study && study.ok === true) {
+      if (study.fullWindow) right.append(el("div", "bt-sub", `full window ${study.fullWindow}${study.recent3yWindow ? ` · recent-3y ${study.recent3yWindow}` : ""}`));
+      if (study.hs300Recent3y.length) {
+        right.append(el("div", "bt-sub", "recent-3y rows (0% fee column):"));
+        const t = el("table", "data");
+        const thead = el("thead");
+        const hr = el("tr");
+        for (const [label, num] of [["Strategy", 0], ["Total", 1], ["CAGR@0", 1], ["CAGR@0.1%", 1], ["MaxDD", 1]]) {
+          hr.append(el("th", num ? "num" : "", label));
+        }
+        thead.append(hr);
+        t.append(thead);
+        const tb = el("tbody");
+        for (const r of study.hs300Recent3y) {
+          const row = el("tr");
+          const td = (text, cls) => row.append(el("td", cls, text));
+          td(r.strategy, r.strategy.includes("买入持有") ? "" : "cl-t0");
+          const neg = String(r.total).trim().startsWith("-");
+          td(r.total, neg ? "cl-err" : "cl-sig");
+          td(r.cagr0, "num");
+          td(r.cagr01, "num");
+          td(r.maxDd, "num");
+          tb.append(row);
+        }
+        t.append(tb);
+        const wrap = el("div", "table-wrap");
+        wrap.append(t);
+        right.append(wrap);
+      }
+      if (study.note) right.append(el("div", "note dim", study.note));
+      right.append(el("div", "bt-sub", `source: ${study.path}`));
+    } else {
+      right.append(el("div", "empty", panelNote(study) ?? "study unavailable"));
+    }
+    cols.append(right);
+    box.append(cols);
+
+    // (c) daily reports strip (names + age; local files are not served, honest list only)
+    const reports = p.reports;
+    const line = el("div", "reports-line");
+    if (reports && reports.ok === true && reports.reports.length) {
+      const daily = reports.reports.filter((r) => r.kind === "daily");
+      const shown = daily.slice(0, 4);
+      line.append(el("span", "", `reports ${reports.reports.length} (${daily.length} daily): `));
+      shown.forEach((r, idx) => {
+        if (idx) line.append(el("span", "", " · "));
+        line.append(el("span", "rname", r.name));
+        line.append(el("span", "", ` (${relTime(r.mtime)})`));
+      });
+      if (daily.length > shown.length) line.append(el("span", "", ` · +${daily.length - shown.length} more`));
+      if (reports.truncated) line.append(el("span", "", " · list truncated"));
+    } else {
+      line.append(el("span", "", panelNote(reports) ?? "no reports yet"));
+    }
+    box.append(line);
+    $("#bt-count").textContent = p.replay?.ok === true && p.replay.rows.length ? `${p.replay.rows.length} rows` : "";
+  }
+
+  function renderAll() {
+    renderStamp();
+    renderStatus();
+    renderEquity();
+    renderPremium();
+    renderPositions();
+    renderTrades();
+    renderBacktest();
+  }
+
+  // ---------- tile collapse (persisted, privacy fail-open) ----------
+  const TILE_KEY = "pi-paperbot-tiles";
+  function initTiles() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(TILE_KEY) ?? "{}"); } catch { saved = {}; }
+    for (const btn of document.querySelectorAll(".tile-toggle")) {
+      const id = btn.getAttribute("data-tile");
+      const tile = document.getElementById(id);
+      if (!tile) continue;
+      const set = (collapsed) => {
+        tile.classList.toggle("collapsed", collapsed);
+        btn.textContent = collapsed ? "+" : "\u2212";
+        btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      };
+      set(!!saved[id]);
+      btn.addEventListener("click", () => {
+        const nowCollapsed = !tile.classList.contains("collapsed");
+        set(nowCollapsed);
+        try {
+          const cur = JSON.parse(localStorage.getItem(TILE_KEY) ?? "{}");
+          cur[id] = nowCollapsed;
+          localStorage.setItem(TILE_KEY, JSON.stringify(cur));
+        } catch { /* privacy fail-open */ }
+      });
+    }
+  }
+
+  // ---------- boot ----------
+  initTiles();
+  renderBridge();
+  renderAll();
+  pollState();
+  pollPanel();
+  setInterval(pollState, 5000);
+  setInterval(withInFlight(pollPanel), 20000);
+  setInterval(() => { S.tick++; renderAll(); }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") { pollState(); pollPanel(); }
+  });
+})();
+</script>
+</body>
+</html>
