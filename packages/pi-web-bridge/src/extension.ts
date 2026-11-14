@@ -5,6 +5,7 @@ import { createBridgeServer, type BridgeServer } from "./server.ts";
 import { StreamBuffer } from "./stream.ts";
 import { readMemoryLayer, readGuardPanel, readBudgetDeep, readSystemHealth } from "./overview-data.ts";
 import { readPaperbotPanel } from "./paperbot-data.ts";
+import { readDeepReplayPanel } from "./deepreplay-data.ts";
 import type { ProjectUsageRollup } from "../../pi-usage-log/project-usage.ts";
 
 /** Which surface POST /message routed to (drives the delivery decision). */
@@ -216,6 +217,8 @@ export default function webBridge(pi: ExtensionAPI) {
       overviewSystem: () => readSystemHealth({ bridgeStartedAt }),
       paperbotHtml: () => readFileSync(new URL("./paperbot.html", import.meta.url), "utf8"),
       paperbotPanel: () => readPaperbotPanel(),
+      deepreplayHtml: () => readFileSync(new URL("./deepreplay.html", import.meta.url), "utf8"),
+      deepreplayPanel: () => readDeepReplayPanel(),
       stream: () => stream.snapshot(),
       usage7d: createUsage7dSource(log),
       log,

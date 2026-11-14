@@ -15,6 +15,7 @@ import { basename, join, resolve } from "node:path";
 import { createBridgeServer } from "../src/server.ts";
 import { readMemoryLayer, readGuardPanel, readBudgetDeep, readSystemHealth } from "../src/overview-data.ts";
 import { readPaperbotPanel } from "../src/paperbot-data.ts";
+import { readDeepReplayPanel } from "../src/deepreplay-data.ts";
 
 const projectDir = resolve(process.argv[2] ?? process.cwd());
 
@@ -71,6 +72,8 @@ const server = createBridgeServer({
   overviewSystem: () => readSystemHealth({ bridgeStartedAt: Date.now() }),
   paperbotHtml: () => readFileSync(new URL("../src/paperbot.html", import.meta.url), "utf8"),
   paperbotPanel: () => readPaperbotPanel(),
+  deepreplayHtml: () => readFileSync(new URL("../src/deepreplay.html", import.meta.url), "utf8"),
+  deepreplayPanel: () => readDeepReplayPanel(),
   log: (m) => console.error(`[web-bridge] ${m}`),
 });
 

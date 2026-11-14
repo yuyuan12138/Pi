@@ -104,7 +104,7 @@
   }
   .navtab:hover { color: var(--t0); }
   .navtab.on { color: var(--t0); background: var(--raise-2); box-shadow: inset 0 0 0 1px var(--line-2); }
-  @media (max-width: 639px) { .navtab span { display: none; } .navtab::after { content: attr(data-short); } #project, #updated { display: none; } }
+  @media (max-width: 639px) { .navtab span { display: none; } .navtab::after { content: attr(data-short); } #project, #updated { display: none; } .bridge #bridge-status { display: none; } }
   @media (max-width: 479px) { .wordmark { display: none; } }
 
   /* ---------- bento grid (overview.html port) ---------- */
@@ -259,6 +259,7 @@
     <a class="navtab" href="index.html" data-short="Control"><span>Mission Control</span></a>
     <a class="navtab" href="overview.html" data-short="Over"><span>Overview</span></a>
     <a class="navtab on" href="paperbot.html" data-short="Paper" aria-current="page"><span>Paperbot</span></a>
+    <a class="navtab" href="deepreplay.html" data-short="15m"><span>15m Deep</span></a>
   </nav>
   <span id="project" class="mono">&mdash;</span>
   <span class="flex-spacer"></span>

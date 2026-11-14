@@ -68,6 +68,12 @@ export interface BridgeDeps {
    *  (READ-ONLY — that tree is owned by another team). Same contract as the
    *  overview panels: never 500, unwired -> { ok:false, note }. */
   paperbotPanel?: () => unknown;
+  /** Deep 15-minute replay page, served at GET /deepreplay.html (absent dep -> 404). */
+  deepreplayHtml?: () => string;
+  /** Deep replay snapshot for GET /deepreplay: fail-open reader
+   *  (src/deepreplay-data.ts) over <paperbot>/data/intraday_deep + the
+   *  ~6-month fallback md. Same contract: never 500, unwired -> { ok:false, note }. */
+  deepreplayPanel?: () => unknown;
   /** Live in-flight assistant snapshot for GET /stream (defaults to a neutral idle snapshot). */
   stream?: () => StreamSnapshot;
   /** Coordinator projects snapshot for GET /projects (defaults to reading the real coordinator DB read-only). */
@@ -227,6 +233,23 @@ export function createBridgeServer(deps: BridgeDeps): BridgeServer {
     }
     if (method === "GET" && path === "/paperbot.html") {
       const html = deps.paperbotHtml?.();
+      if (html === undefined) return sendJson(res, 404, { ok: false, error: "not found" });
+      return sendText(res, 200, html, "text/html; charset=utf-8");
+    }
+    // Deep 15-minute replay panel (additive, read-only, fail-open): /deepreplay
+    // is the JSON snapshot (same /projects catch-all pattern — never 500),
+    // /deepreplay.html the live-served page (absent dep -> 404).
+    if (method === "GET" && path === "/deepreplay") {
+      if (!deps.deepreplayPanel) return sendJson(res, 200, { ok: false, generatedAt: new Date().toISOString(), note: "deep replay panel source not wired" });
+      try {
+        return sendJson(res, 200, deps.deepreplayPanel());
+      } catch (e) {
+        log(`deepreplay panel read failed: ${(e as Error).message}`);
+        return sendJson(res, 200, { ok: false, generatedAt: new Date().toISOString(), note: `deepreplay read failed (${(e as Error).message})` });
+      }
+    }
+    if (method === "GET" && path === "/deepreplay.html") {
+      const html = deps.deepreplayHtml?.();
       if (html === undefined) return sendJson(res, 404, { ok: false, error: "not found" });
       return sendText(res, 200, html, "text/html; charset=utf-8");
     }

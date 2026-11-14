@@ -1,0 +1,1007 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>15m Deep — Intraday Replay (3-Year)</title>
+<style>
+  /* ================================================================
+     DEEPREPLAY — deep 15-minute replay page for the pi-web-bridge
+     mission control (user directive 2026-11-14 22:45: 做一个页面专门
+     展示这三年的). Third page in the established family: overview →
+     paperbot → this. Faithful bento design language port: dark,
+     mono-first data typography, ONE live signal color (#46e0a3),
+     amber for pending/weak, err red for losses, hairline borders,
+     tiles, no filled boxes, no libs.
+
+     Sections: STATUS strip (replay window · bars fetched · sources
+     used · fidelity verdict) · EQUITY (one SVG chart per strategy×
+     ticker: equity vs benchmark + underwater drawdown shading, hover
+     crosshair readout, no libraries) · YEARLY (per calendar year:
+     strategy return vs BAH + win/loss flag — the per-regime view) ·
+     COST SENSITIVITY (0/0.1/0.3% per-side bars side-by-side — the
+     lesson: costs kill it) · COVERAGE matrix (source×ticker×years,
+     honest gaps) · VERDICT (the worker's honest verdict verbatim +
+     standing caveats: synthetic-vs-real, regime weakness).
+
+     Data: GET /deepreplay (single fail-open snapshot, read-only over
+     the investing team's paperbot workspace). The deep 3-year JSONs
+     are being produced by another worker and may be absent: the page
+     then renders the ~6-month fallback replay md with an honest
+     "deep 3y data pending" banner, or honest empty states. Escape-
+     first rendering: every dynamic string enters via textContent or
+     setAttribute only — the markup sink is never touched.
+     ================================================================ */
+  :root {
+    --bg: #07080a;
+    --raise: rgba(255, 255, 255, .024);
+    --raise-2: rgba(255, 255, 255, .05);
+    --glass: rgba(13, 15, 18, .78);
+    --line: rgba(255, 255, 255, .085);
+    --line-2: rgba(255, 255, 255, .045);
+    --t0: #e9ebee;
+    --t1: #9aa1a8;
+    --t2: #7e858d;
+    --t3: #4d535a;
+    --sig: #46e0a3;
+    --sig-dim: rgba(70, 224, 163, .42);
+    --sig-glow: 0 0 10px 0 rgba(70, 224, 163, .45);
+    --warn: #e6b45a;
+    --err: #e5726b;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
+    --tb-h: 48px;
+    --sa-t: env(safe-area-inset-top, 0px);
+    --sa-b: env(safe-area-inset-bottom, 0px);
+    --tb-full: calc(var(--tb-h) + var(--sa-t));
+    --ease: cubic-bezier(.2, .7, .2, 1);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  html { height: 100%; }
+  @supports (height: 100dvh) { html { height: 100dvh; } }
+  body {
+    min-height: 100%; overflow-x: hidden;
+    background: var(--bg); color: var(--t0);
+    font: 14px/1.6 var(--sans);
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(1100px 420px at 38% -8%, rgba(160, 190, 210, .05), transparent 62%),
+      radial-gradient(900px 500px at 108% 112%, rgba(70, 224, 163, .028), transparent 60%),
+      radial-gradient(rgba(255, 255, 255, .03) 1px, transparent 1.1px);
+    background-size: auto, auto, 22px 22px;
+  }
+  @media (prefers-reduced-motion: no-preference) { body { animation: page-in .32s ease-out backwards; } }
+  @keyframes page-in { from { opacity: 0; } }
+  ::selection { background: rgba(70, 224, 163, .22); color: var(--t0); }
+  :focus-visible { outline: 1px solid var(--sig-dim); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .09); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .09) transparent; }
+
+  /* ---------- topbar (overview.html port) ---------- */
+  #topbar {
+    height: var(--tb-h); height: var(--tb-full); display: flex; align-items: center; gap: 12px;
+    padding: 0 20px 0 24px; padding-top: var(--sa-t); border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 60;
+    background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  }
+  .wordmark {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 600; letter-spacing: .3em;
+    text-transform: uppercase; white-space: nowrap; color: var(--t0); text-decoration: none;
+  }
+  #project { font-family: var(--mono); font-size: 11px; color: var(--t2); letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+  .flex-spacer { flex: 1; }
+  .bridge { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--t2); white-space: nowrap; }
+  #updated { font-family: var(--mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--t3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #updated.warn { color: var(--warn); }
+  #pagenav { display: flex; gap: 2px; flex: none; border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .navtab {
+    display: inline-flex; align-items: center; min-height: 22px; padding: 2px 10px; border-radius: 5px;
+    font: 600 10px var(--mono); letter-spacing: .14em; text-transform: uppercase;
+    color: var(--t2); text-decoration: none; white-space: nowrap;
+    transition: color .15s var(--ease), background-color .15s var(--ease);
+  }
+  .navtab:hover { color: var(--t0); }
+  .navtab.on { color: var(--t0); background: var(--raise-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+  @media (max-width: 639px) { .navtab span { display: none; } .navtab::after { content: attr(data-short); } #project, #updated { display: none; } .bridge #bridge-status { display: none; } }
+  @media (max-width: 479px) { .wordmark { display: none; } }
+
+  /* ---------- mode banner ---------- */
+  #mode-banner {
+    position: relative; z-index: 10; max-width: 1400px; width: 100%; margin: 10px auto -4px;
+    padding: 0 20px;
+  }
+  #mode-banner .banner-line {
+    font-family: var(--mono); font-size: 10.5px; letter-spacing: .05em;
+    color: var(--warn); border: 1px solid rgba(230, 180, 90, .25); border-radius: 8px;
+    background: rgba(230, 180, 90, .05); padding: 7px 12px;
+  }
+  #mode-banner .banner-line.cl-dim { color: var(--t2); border-color: var(--line-2); background: var(--raise); }
+  #mode-banner .banner-line.cl-err { color: var(--err); border-color: rgba(229, 114, 107, .25); background: rgba(229, 114, 107, .05); }
+
+  /* ---------- bento grid (overview.html port) ---------- */
+  #grid {
+    position: relative; z-index: 10; max-width: 1400px; width: 100%;
+    margin: 0 auto; padding: 12px 20px calc(14px + var(--sa-b));
+    display: grid; gap: 10px;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-auto-rows: min-content;
+    align-items: stretch;
+  }
+  .tile {
+    display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    border: 1px solid var(--line-2); border-radius: 10px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, .014), rgba(255, 255, 255, 0) 120px), rgba(9, 10, 13, .66);
+    overflow: hidden;
+    transition: border-color .18s var(--ease);
+  }
+  .tile:hover { border-color: var(--line); }
+  .tile.accent { border-color: rgba(70, 224, 163, .26); }
+  .tile.accent .plate::before { background: var(--sig); box-shadow: var(--sig-glow); }
+  .tile-head {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 7px 12px 6px; border-bottom: 1px solid var(--line-2);
+  }
+  .tile-head .plate { color: var(--t1); }
+  .tile-head .plate::before { content: ""; display: inline-block; width: 5px; height: 5px; background: var(--t0); transform: rotate(45deg); margin-right: 8px; vertical-align: 1px; }
+  .tile-head .sec-count { margin-left: auto; }
+  .tile-toggle {
+    flex: none; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line-2); border-radius: 5px; background: none;
+    color: var(--t2); font: 600 11px/1 var(--mono); cursor: pointer;
+    transition: color .15s var(--ease), border-color .15s var(--ease);
+  }
+  .tile-toggle:hover { color: var(--t0); border-color: var(--line); }
+  .tile-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 12px 10px; }
+  .tile.collapsed .tile-body { display: none; }
+  .tile.collapsed { align-self: start; }
+  .tile.collapsed .tile-head { border-bottom: 0; }
+
+  #tile-status { grid-column: 1 / -1; }
+  #tile-equity { grid-column: 1 / -1; }
+  #tile-yearly { grid-column: 1 / 3; }
+  #tile-costs { grid-column: 3 / -1; }
+  #tile-coverage { grid-column: 1 / 3; }
+  #tile-verdict { grid-column: 3 / -1; }
+  #tile-equity .tile-body { max-height: 560px; }
+  #tile-yearly .tile-body, #tile-costs .tile-body { max-height: 360px; }
+  #tile-coverage .tile-body { max-height: 300px; }
+  #tile-verdict .tile-body { max-height: 380px; }
+  @media (max-width: 1279px) {
+    #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #tile-status, #tile-equity, #tile-yearly, #tile-costs, #tile-coverage, #tile-verdict { grid-column: auto; }
+    #tile-status, #tile-equity { grid-column: 1 / -1; }
+  }
+  @media (max-width: 719px) {
+    #grid { grid-template-columns: 1fr; padding: 10px 12px calc(12px + var(--sa-b)); }
+    #tile-status, #tile-equity, #tile-yearly, #tile-costs, #tile-coverage, #tile-verdict { grid-column: 1 / -1; }
+  }
+
+  .sec-count { font-family: var(--mono); font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--t2); font-variant-numeric: tabular-nums; }
+  .plate {
+    font-family: var(--mono); font-size: 9.5px; font-weight: 600;
+    letter-spacing: .17em; text-transform: uppercase; color: var(--t2);
+  }
+  .empty { color: var(--t2); text-align: center; padding: 22px 0; font-size: 12px; letter-spacing: .01em; font-family: var(--mono); }
+  .note { font-family: var(--mono); font-size: 10px; letter-spacing: .04em; color: var(--warn); padding: 4px 0; overflow-wrap: break-word; }
+  .note.dim { color: var(--t3); }
+
+  /* ---------- status strip: instrument cells ---------- */
+  .cluster { display: flex; align-items: stretch; flex-wrap: wrap; row-gap: 0; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line-2); }
+  .cluster::-webkit-scrollbar { display: none; }
+  .cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; flex: 1 1 auto; min-width: 110px; padding: 8px 14px 9px 0; border-right: 1px solid var(--line-2); margin-right: 14px; }
+  .cell:last-child { border-right: 0; margin-right: 0; }
+  .cell .val { font-family: var(--mono); font-size: 12.5px; font-weight: 500; line-height: 17px; color: var(--t0); letter-spacing: .01em; font-variant-numeric: tabular-nums; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cell .val.cl-sig { color: var(--sig); }
+  .cell .val.cl-warn { color: var(--warn); }
+  .cell .val.cl-err { color: var(--err); }
+  .cell .val.cl-dim { color: var(--t2); }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--t3); transition: background-color .35s var(--ease); display: inline-block; }
+  .dot.running { background: var(--sig); box-shadow: var(--sig-glow); }
+  .dot.blocked { background: var(--warn); box-shadow: 0 0 9px 0 rgba(230, 180, 90, .4); }
+
+  /* ---------- big equity charts ---------- */
+  .eq-legend { display: flex; gap: 14px; align-items: center; font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--t2); padding: 2px 2px 8px; }
+  .eq-legend .sw { display: inline-block; width: 14px; height: 2px; vertical-align: 3px; margin-right: 5px; }
+  .eq-legend .sw.strat { background: var(--sig); }
+  .eq-legend .sw.bench { background: var(--t2); }
+  .eq-legend .sw.dd { background: rgba(229, 114, 107, .45); height: 6px; }
+  #eq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; }
+  .chart-card { border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px 7px; display: flex; flex-direction: column; gap: 4px; min-width: 0; transition: border-color .18s var(--ease), background-color .18s var(--ease); }
+  .chart-card:hover { background: var(--raise); border-color: var(--line); }
+  .chart-card .chart-head { display: flex; align-items: baseline; gap: 6px; }
+  .chart-card .chart-strat { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--t0); letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chart-card .chart-ticker { font-family: var(--mono); font-size: 9.5px; color: var(--t2); letter-spacing: .08em; flex: none; }
+  .chart-card .chart-ret { margin-left: auto; font-family: var(--mono); font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--t2); white-space: nowrap; }
+  .chart-card .chart-ret .pos { color: var(--sig); }
+  .chart-card .chart-ret .neg { color: var(--err); }
+  .chart-card .chart-ret .vs { color: var(--t3); }
+  .chart { width: 100%; height: auto; display: block; }
+  .chart .ln-strat { fill: none; stroke: var(--sig); stroke-width: 1.4; }
+  .chart .ln-bench { fill: none; stroke: var(--t2); stroke-width: 1; stroke-dasharray: 3 2; }
+  .chart .dd-area { fill: rgba(229, 114, 107, .22); stroke: none; }
+  .chart .dd-base { stroke: rgba(229, 114, 107, .5); stroke-width: 1; }
+  .chart .gridline { stroke: var(--line-2); stroke-width: 1; }
+  .chart .axis-txt { font-family: var(--mono); font-size: 8.5px; fill: var(--t3); }
+  .chart .guide { stroke: rgba(255, 255, 255, .28); stroke-width: 1; }
+  .chart .dot-strat { fill: var(--sig); }
+  .chart .dot-bench { fill: var(--t2); }
+  .chart .hit { fill: transparent; }
+  .chart-readout { font-family: var(--mono); font-size: 9.5px; letter-spacing: .03em; color: var(--t2); font-variant-numeric: tabular-nums; min-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chart-readout .pos { color: var(--sig); }
+  .chart-readout .neg { color: var(--err); }
+
+  /* ---------- data tables (yearly / coverage) ---------- */
+  table.data { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .table-wrap { overflow-x: auto; scrollbar-width: thin; }
+  table.data th { text-align: left; font-weight: 600; font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--t3); padding: 3px 8px 4px 0; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+  table.data td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line-2); color: var(--t1); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  table.data tr:last-child td { border-bottom: 0; }
+  table.data td.num, table.data th.num { text-align: right; }
+  table.data td.cl-sig { color: var(--sig); }
+  table.data td.cl-warn { color: var(--warn); }
+  table.data td.cl-err { color: var(--err); }
+  table.data td.cl-t0 { color: var(--t0); }
+  table.data td .sub { color: var(--t3); font-size: 9.5px; }
+  .win-flag { font-weight: 600; }
+  .win-flag.w { color: var(--sig); }
+  .win-flag.l { color: var(--err); }
+
+  /* ---------- cost sensitivity bars ---------- */
+  .cost-group { border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px 9px; margin: 6px 0; }
+  .cost-group .cg-head { display: flex; align-items: baseline; gap: 6px; padding-bottom: 4px; }
+  .cost-group .cg-name { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--t0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cost-group .cg-ticker { font-family: var(--mono); font-size: 9.5px; color: var(--t2); letter-spacing: .08em; }
+  .cost-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+  .cost-row .cr-label { flex: none; width: 58px; font-family: var(--mono); font-size: 9.5px; color: var(--t3); letter-spacing: .06em; text-align: right; }
+  .cost-row .cr-track { flex: 1; height: 10px; border-radius: 3px; background: var(--raise); position: relative; overflow: hidden; min-width: 60px; }
+  .cost-row .cr-fill { position: absolute; top: 0; left: 0; bottom: 0; border-radius: 3px; min-width: 1px; }
+  .cost-row.c0 .cr-fill { background: rgba(70, 224, 163, .75); }
+  .cost-row.c1 .cr-fill { background: rgba(230, 180, 90, .75); }
+  .cost-row.c2 .cr-fill { background: rgba(229, 114, 107, .75); }
+  .cost-row .cr-val { flex: none; width: 74px; font-family: var(--mono); font-size: 10.5px; color: var(--t1); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cost-row .cr-val.neg { color: var(--err); }
+  .cost-row .cr-val.pos { color: var(--sig); }
+  .cost-lesson { font-family: var(--mono); font-size: 10px; letter-spacing: .04em; color: var(--t2); padding: 6px 2px 0; border-top: 1px solid var(--line-2); margin-top: 8px; }
+  .cost-lesson .warn { color: var(--warn); }
+
+  /* ---------- verdict card ---------- */
+  .vd-quote {
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.75; color: var(--t0);
+    border-left: 2px solid var(--sig-dim); padding: 4px 0 4px 12px; margin: 6px 0;
+    overflow-wrap: break-word; white-space: pre-wrap;
+  }
+  .vd-caveats { border-top: 1px solid var(--line-2); margin-top: 10px; padding-top: 8px; }
+  .vd-caveats .cv { display: flex; gap: 8px; font-family: var(--mono); font-size: 10px; letter-spacing: .03em; color: var(--t2); padding: 3px 0; line-height: 1.6; }
+  .vd-caveats .cv .cv-mark { color: var(--warn); flex: none; }
+  .vd-caveats .cv strong { color: var(--t1); font-weight: 600; }
+
+  #foot { grid-column: 1 / -1; text-align: center; font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--t3); padding: 6px 0 2px; }
+</style>
+</head>
+<body>
+<header id="topbar">
+  <a class="wordmark" href="index.html">15m Deep</a>
+  <nav id="pagenav" aria-label="Pages">
+    <a class="navtab" href="index.html" data-short="Control"><span>Mission Control</span></a>
+    <a class="navtab" href="overview.html" data-short="Over"><span>Overview</span></a>
+    <a class="navtab" href="paperbot.html" data-short="Paper"><span>Paperbot</span></a>
+    <a class="navtab on" href="deepreplay.html" data-short="15m" aria-current="page"><span>15m Deep</span></a>
+  </nav>
+  <span id="project" class="mono">&mdash;</span>
+  <span class="flex-spacer"></span>
+  <span id="updated" title="last successful refresh">&mdash;</span>
+  <span class="bridge"><span class="dot" id="bridge-dot"></span><span id="bridge-status" class="mono">connecting</span></span>
+</header>
+
+<div id="mode-banner" hidden></div>
+
+<main id="grid">
+
+  <!-- 1. STATUS: replay window · bars fetched · sources · fidelity -->
+  <section class="tile" id="tile-status" aria-label="Status">
+    <header class="tile-head">
+      <span class="plate">Status</span>
+      <span class="sec-count" id="st-note"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-status" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="status-body">
+      <div class="cluster" id="status-cluster">
+        <div class="cell"><span class="plate">Replay window</span><div class="val" id="st-window">&mdash;</div></div>
+        <div class="cell"><span class="plate">Bars fetched</span><div class="val" id="st-bars">&mdash;</div></div>
+        <div class="cell"><span class="plate">Sources used</span><div class="val" id="st-sources">&mdash;</div></div>
+        <div class="cell"><span class="plate">Fidelity verdict</span><div class="val" id="st-fidelity">&mdash;</div></div>
+      </div>
+      <div id="st-warn" class="note" hidden></div>
+    </div>
+  </section>
+
+  <!-- 2. EQUITY: one chart per strategy×ticker, equity vs benchmark + drawdown shading -->
+  <section class="tile" id="tile-equity" aria-label="Equity charts">
+    <header class="tile-head">
+      <span class="plate">Equity &middot; strategy &times; ticker</span>
+      <span class="sec-count" id="eq-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-equity" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="eq-body">
+      <div class="eq-legend" id="eq-legend" hidden>
+        <span><span class="sw strat"></span>strategy equity</span>
+        <span><span class="sw bench"></span>buy &amp; hold (benchmark)</span>
+        <span><span class="sw dd"></span>drawdown (underwater)</span>
+      </div>
+      <div id="eq-grid"></div>
+    </div>
+  </section>
+
+  <!-- 3. YEARLY: per calendar year strategy return vs BAH + win/loss flag -->
+  <section class="tile" id="tile-yearly" aria-label="Yearly results">
+    <header class="tile-head">
+      <span class="plate">Yearly &middot; strategy vs BAH</span>
+      <span class="sec-count" id="yr-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-yearly" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="yr-body">
+      <div id="yr-box"></div>
+    </div>
+  </section>
+
+  <!-- 4. COST SENSITIVITY: 0 / 0.1 / 0.3% per-side, side-by-side -->
+  <section class="tile" id="tile-costs" aria-label="Cost sensitivity">
+    <header class="tile-head">
+      <span class="plate">Cost sensitivity &middot; 0 / 0.1 / 0.3%</span>
+      <span class="sec-count" id="cost-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-costs" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="cost-body">
+      <div id="cost-box"></div>
+    </div>
+  </section>
+
+  <!-- 5. COVERAGE: source × ticker × years, honest gaps -->
+  <section class="tile" id="tile-coverage" aria-label="Data coverage">
+    <header class="tile-head">
+      <span class="plate">Coverage matrix</span>
+      <span class="sec-count" id="cov-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-coverage" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="cov-body">
+      <div id="cov-box"></div>
+    </div>
+  </section>
+
+  <!-- 6. VERDICT: the worker's honest verdict verbatim + standing caveats -->
+  <section class="tile accent" id="tile-verdict" aria-label="Verdict">
+    <header class="tile-head">
+      <span class="plate">Verdict</span>
+      <span class="sec-count" id="vd-count"></span>
+      <button class="tile-toggle" type="button" data-tile="tile-verdict" aria-expanded="true" title="collapse">&minus;</button>
+    </header>
+    <div class="tile-body" id="vd-body">
+      <div id="vd-box"></div>
+    </div>
+  </section>
+
+  <div id="foot">paper &middot; simulated money only &middot; study snapshot &middot; auto-refresh 60s &middot; <span id="foot-updated">&mdash;</span></div>
+</main>
+
+<script>
+"use strict";
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  };
+
+  // ---------- shared state ----------
+  const S = {
+    down: false,        // /state unreachable
+    state: null,        // GET /state payload
+    panel: null,        // GET /deepreplay payload
+    lastOk: 0,          // last successful /deepreplay poll (epoch ms)
+  };
+
+  // Relative on purpose (same convention as the other pages): when served
+  // under a sub-path, a leading slash would resolve against the domain root.
+  async function api(path) {
+    const r = await fetch(path.replace(/^\/+/, ""));
+    let body = null;
+    try { body = await r.json(); } catch { /* empty body */ }
+    return { ok: r.ok, body };
+  }
+  function withInFlight(fn) {
+    let busy = false;
+    return async (...args) => {
+      if (busy) return;
+      busy = true;
+      try { await fn(...args); } finally { busy = false; }
+    };
+  }
+
+  // ---------- formatting helpers ----------
+  function relTime(ts) {
+    if (!ts) return "";
+    const t = typeof ts === "number" ? ts : Date.parse(ts);
+    if (!Number.isFinite(t)) return "";
+    const s = Math.max(0, (Date.now() - t) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  }
+  function fmtPct(n, digits = 2) {
+    if (!Number.isFinite(n)) return "—";
+    return `${n > 0 ? "+" : ""}${n.toFixed(digits)}%`;
+  }
+  function fmtInt(n) {
+    if (!Number.isFinite(n)) return "—";
+    return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function setCell(id, text, cls) {
+    const e = $(id);
+    if (!e) return;
+    e.textContent = text;
+    if (cls !== undefined) e.className = `val ${cls}`;
+  }
+  function panelNote(payload) {
+    return payload && payload.ok === false ? String(payload.note ?? "degraded") : null;
+  }
+
+  // ---------- pollers ----------
+  async function pollState() {
+    try {
+      const { ok, body } = await api("state");
+      S.down = !ok;
+      S.state = ok ? body : null;
+    } catch { S.down = true; S.state = null; }
+    renderBridge();
+  }
+
+  async function pollPanel() {
+    try {
+      const { ok, body } = await api("deepreplay");
+      if (ok && body) { S.panel = body; S.lastOk = Date.now(); }
+      else if (body && body.ok === false) { S.panel = body; }
+    } catch { /* keep last panel; the stamp shows staleness */ }
+    renderAll();
+  }
+
+  // ---------- renderers ----------
+  function renderBridge() {
+    const dot = $("#bridge-dot"), txt = $("#bridge-status");
+    if (!dot || !txt) return;
+    txt.textContent = S.down ? "bridge offline" : "bridge up";
+    dot.className = `dot ${S.down ? "blocked" : "running"}`;
+    $("#project").textContent = S.state?.project ?? "—";
+  }
+
+  function renderStamp() {
+    const e = $("#updated");
+    if (!e) return;
+    const stale = Date.now() - S.lastOk > 180000;
+    e.textContent = S.lastOk ? `updated ${relTime(S.lastOk)}` : "—";
+    e.className = stale ? "warn" : "";
+    $("#foot-updated").textContent = e.textContent;
+  }
+
+  function panelData() { return S.panel && S.panel.ok === true ? S.panel : null; }
+
+  function renderBanner() {
+    const box = $("#mode-banner");
+    const p = panelData();
+    box.textContent = "";
+    if (!p) {
+      const note = S.panel && S.panel.ok === false ? String(S.panel.note ?? "panel degraded") : "waiting for /deepreplay…";
+      box.hidden = false;
+      box.append(el("div", "banner-line cl-dim", note));
+      return;
+    }
+    if (!p.banner) { box.hidden = true; return; }
+    box.hidden = false;
+    box.append(el("div", `banner-line ${p.mode === "none" ? "cl-err" : ""}`, p.banner));
+  }
+
+  // ---------- status ----------
+  function renderStatus() {
+    const p = panelData();
+    const warn = $("#st-warn");
+    warn.textContent = "";
+    warn.hidden = true;
+    if (!p) {
+      ["#st-window", "#st-bars", "#st-sources", "#st-fidelity"].forEach((id) => setCell(id, "—", "cl-dim"));
+      warn.textContent = S.panel && S.panel.ok === false ? String(S.panel.note ?? "panel degraded") : "waiting for /deepreplay…";
+      warn.hidden = false;
+      $("#st-note").textContent = "";
+      return;
+    }
+    const sum = p.summary.ok === true ? p.summary : null;
+    const fb = p.fallback.ok === true ? p.fallback : null;
+    // window
+    const win = (sum && sum.window) || (fb && fb.window) || null;
+    setCell("#st-window", win ?? "—", win ? "" : "cl-dim");
+    // bars fetched: coverage bars first, else equity points, else fallback coverage bars
+    let bars = null, barsLabel = "bars";
+    if (sum && sum.coverage.length) {
+      const s = sum.coverage.reduce((a, r) => a + (typeof r.bars === "number" ? r.bars : 0), 0);
+      if (s > 0) bars = s;
+    }
+    if (bars === null && p.equity.ok === true && p.equity.totalPoints > 0) { bars = p.equity.totalPoints; barsLabel = "pts"; }
+    if (bars === null && fb && fb.coverage.length) {
+      const s = fb.coverage.reduce((a, r) => a + (parseInt(r.bars, 10) || 0), 0);
+      if (s > 0) bars = s;
+    }
+    setCell("#st-bars", bars !== null ? `${fmtInt(bars)} ${barsLabel}` : "—", bars !== null ? "" : "cl-dim");
+    // sources: ✓/✗/! per source with full paths in the tooltip
+    const mark = { used: "✓", absent: "✗", degraded: "!" };
+    const txt = p.sources.map((s) => `${mark[s.state] ?? "?"} ${shortSrc(s.name)}`).join(" · ");
+    const sc = $("#st-sources");
+    sc.textContent = txt;
+    sc.className = `val ${p.mode === "deep" ? "cl-sig" : p.mode === "fallback" ? "cl-warn" : "cl-err"}`;
+    sc.title = p.sources.map((s) => `${s.path}${s.detail ? ` (${s.detail})` : ""}`).join("\n");
+    // fidelity verdict
+    let fid = null, fidCls = "cl-dim";
+    if (p.mode === "deep") {
+      fid = (sum && (sum.notes[0] ?? (sum.verdict ? sum.verdict.slice(0, 60) : null))) || "3-year deep replay";
+      fidCls = sum && sum.notes.length ? "cl-warn" : "cl-sig";
+    } else if (p.mode === "fallback") {
+      fid = "weak evidence · ~6-month window · one regime";
+      fidCls = "cl-warn";
+    } else {
+      fid = "no data yet";
+    }
+    setCell("#st-fidelity", fid, fidCls);
+    // header count + degradation notes
+    const notes = [];
+    if (sum && sum.note) notes.push(sum.note);
+    if (p.equity.ok === true && p.equity.note) notes.push(p.equity.note);
+    const fbNote = panelNote(p.fallback);
+    if (fbNote && p.mode !== "deep") notes.push(fbNote);
+    $("#st-note").textContent = p.mode === "deep" ? "deep 3y" : p.mode === "fallback" ? "fallback 6m" : "no data";
+    if (notes.length) { warn.textContent = notes.join(" · "); warn.hidden = false; }
+  }
+
+  function shortSrc(name) {
+    return name === "equity_series.json" ? "series" : name === "intraday_replay_full.md" ? "md" : "summary";
+  }
+
+  // ---------- big equity charts (SVG via createElementNS only) ----------
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const CH = { w: 480, h: 186, x0: 34, x1: 474, my0: 6, my1: 112, dy0: 122, dy1: 162, lbl: 178 };
+
+  function svgEl(tag, attrs) {
+    const e = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs ?? {})) e.setAttribute(k, String(v));
+    return e;
+  }
+
+  /** Keep the newest ~`target` points (stride sampling; endpoints preserved). */
+  function downsample(arr, target) {
+    if (arr.length <= target) return arr;
+    const out = [];
+    const stride = (arr.length - 1) / (target - 1);
+    for (let i = 0; i < target; i++) out.push(arr[Math.min(arr.length - 1, Math.round(i * stride))]);
+    return out;
+  }
+
+  function bigChart(series) {
+    const svg = svgEl("svg", { viewBox: `0 0 ${CH.w} ${CH.h}`, preserveAspectRatio: "none", class: "chart" });
+    const MAX_PTS = 480;
+    const dates = downsample(series.dates, MAX_PTS);
+    const eq = downsample(series.equity, MAX_PTS);
+    const bhRaw = series.benchmark.length ? downsample(series.benchmark, MAX_PTS) : [];
+    const n = dates.length;
+    const e0 = eq[0] > 0 ? eq[0] : null;
+    const b0 = bhRaw.length && bhRaw[0] > 0 ? bhRaw[0] : null;
+    // normalize to % return vs own start (honest absolute when start ≤ 0)
+    const eqR = eq.map((v) => e0 !== null ? (v / e0 - 1) * 100 : v);
+    const bhR = b0 !== null ? bhRaw.map((v) => (v / b0 - 1) * 100) : [];
+    // drawdown of the strategy (running peak, % underwater)
+    let peak = -Infinity;
+    const dd = eqR.map((v) => { peak = Math.max(peak, v); return e0 !== null ? v - peak : 0; });
+    const all = [...eqR, ...bhR];
+    let lo = Math.min(...all), hi = Math.max(...all);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
+    if (hi - lo < 1e-9) { hi += 0.5; lo -= 0.5; }
+    const pad = (hi - lo) * 0.06;
+    lo -= pad; hi += pad;
+    const ddLo = Math.min(...dd, 0);
+    const X = (i) => CH.x0 + (n === 1 ? (CH.x1 - CH.x0) / 2 : (i * (CH.x1 - CH.x0)) / (n - 1));
+    const Y = (v) => CH.my0 + (1 - (v - lo) / (hi - lo)) * (CH.my1 - CH.my0);
+    const DY = (v) => CH.dy0 + (ddLo < 0 ? (1 - v / ddLo) * (CH.dy1 - CH.dy0) : (CH.dy1 - CH.dy0) / 2);
+    // grid + y labels (max / 0 / min when in range)
+    const gridVals = [hi - pad, 0, lo + pad].filter((v, i, a) => a.indexOf(v) === i);
+    for (const gv of gridVals) {
+      svg.append(svgEl("line", { x1: CH.x0, x2: CH.x1, y1: Y(gv), y2: Y(gv), class: "gridline" }));
+      const t = svgEl("text", { x: CH.x0 - 4, y: Y(gv) + 3, "text-anchor": "end", class: "axis-txt" });
+      t.textContent = fmtPct(gv, Math.abs(hi - lo) > 60 ? 0 : 1);
+      svg.append(t);
+    }
+    // benchmark (first, so the strategy line draws on top)
+    if (bhR.length) {
+      const pts = bhR.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ");
+      svg.append(svgEl("polyline", { points: pts, class: "ln-bench" }));
+    }
+    // strategy equity
+    const eqPts = eqR.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ");
+    svg.append(svgEl("polyline", { points: eqPts, class: "ln-strat" }));
+    // drawdown underwater strip
+    if (ddLo < -1e-9) {
+      const top = dd.map((v, i) => `${X(i).toFixed(1)},${DY(v).toFixed(1)}`).join(" ");
+      const d = `M ${CH.x0},${CH.dy0} L ${top.replace(/ /g, " L ")} L ${CH.x1},${CH.dy0} Z`;
+      svg.append(svgEl("path", { d, class: "dd-area" }));
+      svg.append(svgEl("line", { x1: CH.x0, x2: CH.x1, y1: CH.dy0, y2: CH.dy0, class: "dd-base" }));
+      const dTxt = svgEl("text", { x: CH.x0 - 4, y: CH.dy1 + 3, "text-anchor": "end", class: "axis-txt" });
+      dTxt.textContent = fmtPct(ddLo, 1);
+      svg.append(dTxt);
+    }
+    // x labels: first / last date
+    const t0 = svgEl("text", { x: CH.x0, y: CH.lbl, class: "axis-txt" });
+    t0.textContent = (dates[0] ?? "").slice(0, 10);
+    svg.append(t0);
+    const t1 = svgEl("text", { x: CH.x1, y: CH.lbl, "text-anchor": "end", class: "axis-txt" });
+    t1.textContent = (dates[n - 1] ?? "").slice(0, 10);
+    svg.append(t1);
+    // hover crosshair (guide + dots + readout), driven by a transparent hit rect
+    const guide = svgEl("line", { x1: 0, x2: 0, y1: CH.my0, y2: CH.dy1, class: "guide", visibility: "hidden" });
+    const dStrat = svgEl("circle", { r: 2.6, class: "dot-strat", visibility: "hidden" });
+    const dBench = svgEl("circle", { r: 2.2, class: "dot-bench", visibility: "hidden" });
+    svg.append(guide, dStrat, dBench);
+    const readout = el("div", "chart-readout", "\u00a0");
+    const hit = svgEl("rect", { x: CH.x0, y: CH.my0, width: CH.x1 - CH.x0, height: CH.dy1 - CH.my0, class: "hit" });
+    hit.addEventListener("mousemove", (ev) => {
+      const rect = hit.getBoundingClientRect();
+      const frac = Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      const i = Math.min(n - 1, Math.max(0, Math.round(frac * (n - 1))));
+      const gx = X(i);
+      guide.setAttribute("x1", gx.toFixed(1));
+      guide.setAttribute("x2", gx.toFixed(1));
+      guide.setAttribute("visibility", "visible");
+      dStrat.setAttribute("cx", gx.toFixed(1));
+      dStrat.setAttribute("cy", Y(eqR[i]).toFixed(1));
+      dStrat.setAttribute("visibility", "visible");
+      if (bhR.length) {
+        dBench.setAttribute("cx", gx.toFixed(1));
+        dBench.setAttribute("cy", Y(bhR[i]).toFixed(1));
+        dBench.setAttribute("visibility", "visible");
+      } else {
+        dBench.setAttribute("visibility", "hidden");
+      }
+      readout.textContent = `${dates[i]} · strat ${fmtPct(eqR[i])}${bhR.length ? ` · BAH ${fmtPct(bhR[i])}` : ""} · dd ${fmtPct(dd[i], 1)}`;
+    });
+    hit.addEventListener("mouseleave", () => {
+      guide.setAttribute("visibility", "hidden");
+      dStrat.setAttribute("visibility", "hidden");
+      dBench.setAttribute("visibility", "hidden");
+      readout.textContent = "\u00a0";
+    });
+    svg.append(hit);
+    return { svg, readout, eqR, bhR };
+  }
+
+  function renderEquity() {
+    const box = $("#eq-grid");
+    box.textContent = "";
+    const p = panelData();
+    $("#eq-count").textContent = "";
+    $("#eq-legend").hidden = true;
+    if (!p) { box.append(el("div", "empty", panelNote(S.panel) ?? "waiting for /deepreplay…")); return; }
+    const eq = p.equity;
+    if (!eq || eq.ok !== true || !eq.series.length) {
+      const why = p.mode === "fallback"
+        ? "equity_series.json not published yet — deep 3-year series pending (fallback md has no per-day curves)"
+        : panelNote(eq) ?? "no equity series in the deep snapshot";
+      box.append(el("div", "empty", why));
+      return;
+    }
+    $("#eq-legend").hidden = false;
+    for (const s of eq.series) {
+      const card = el("div", "chart-card");
+      const head = el("div", "chart-head");
+      head.append(el("span", "chart-strat", s.strategy), el("span", "chart-ticker", s.ticker));
+      const ret = el("span", "chart-ret");
+      card.append(head);
+      const { svg, readout } = bigChart(s);
+      // final returns from the same normalization the chart used
+      const e0 = s.equity[0] > 0 ? s.equity[0] : null;
+      const b0 = s.benchmark.length && s.benchmark[0] > 0 ? s.benchmark[0] : null;
+      const er = e0 !== null ? (s.equity[s.equity.length - 1] / e0 - 1) * 100 : null;
+      const br = b0 !== null ? (s.benchmark[s.benchmark.length - 1] / b0 - 1) * 100 : null;
+      ret.append(el("span", er === null ? "" : er >= 0 ? "pos" : "neg", er === null ? "n/a" : fmtPct(er)));
+      if (br !== null && er !== null) {
+        const delta = er - br;
+        ret.append(el("span", "vs", ` vs BAH ${fmtPct(br)} (`), el("span", delta >= 0 ? "pos" : "neg", `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}pp`), el("span", "vs", ")"));
+      }
+      head.append(ret);
+      card.append(svg);
+      card.append(readout);
+      if (s.truncated) card.append(el("div", "note dim", `series truncated to newest ${s.points} points`));
+      box.append(card);
+    }
+    $("#eq-count").textContent = `${eq.series.length} series · ${fmtInt(eq.totalPoints)} pts`;
+  }
+
+  // ---------- yearly table (per calendar year: strategy vs BAH) ----------
+  function renderYearly() {
+    const box = $("#yr-box");
+    box.textContent = "";
+    const p = panelData();
+    $("#yr-count").textContent = "";
+    if (!p) { box.append(el("div", "empty", "waiting for /deepreplay…")); return; }
+    const sum = p.summary.ok === true ? p.summary : null;
+    if (!sum || !sum.yearly.length) {
+      const why = p.mode === "fallback"
+        ? "the yearly strategy-vs-BAH table needs summary.json (deep 3-year replay pending)"
+        : panelNote(p.summary) ?? "no yearly rows parsed from summary.json";
+      box.append(el("div", "empty", why));
+      return;
+    }
+    // matrix: rows = years, one column per strategy (order of first appearance)
+    const strategies = [];
+    for (const r of sum.yearly) if (!strategies.includes(r.strategy)) strategies.push(r.strategy);
+    const years = [...new Set(sum.yearly.map((r) => r.year))];
+    const cellMap = new Map(); // `${year}|${strategy}` -> row
+    for (const r of sum.yearly) cellMap.set(`${r.year}|${r.strategy}`, r);
+    const t = el("table", "data");
+    const thead = el("thead");
+    const hr = el("tr");
+    hr.append(el("th", "", "Year"));
+    for (const st of strategies) hr.append(el("th", "num", st));
+    thead.append(hr);
+    t.append(thead);
+    const tb = el("tbody");
+    for (const year of years) {
+      const tr = el("tr");
+      tr.append(el("td", "cl-t0", year));
+      for (const st of strategies) {
+        const r = cellMap.get(`${year}|${st}`);
+        const td = el("td", "num");
+        if (!r || (r.ret === null && r.bah === null)) {
+          td.append(el("span", "sub", "—"));
+          td.title = "no data for this year×strategy cell (honest gap)";
+        } else {
+          const win = r.ret !== null && r.bah !== null ? r.ret > r.bah : null;
+          if (win !== null) tr.classList.add("has-flag");
+          td.append(el("span", `win-flag ${win === null ? "" : win ? "w" : "l"}`, win === null ? "" : win ? "✓ " : "✗ "));
+          td.append(el("span", r.ret !== null ? (r.ret >= 0 ? "cl-sig" : "cl-err") : "", r.ret !== null ? fmtPct(r.ret) : "—"));
+          td.append(el("span", "sub", r.bah !== null ? ` / BAH ${fmtPct(r.bah)}` : " / BAH —"));
+          if (r.ret !== null && r.bah !== null) td.title = `${st} ${fmtPct(r.ret)} vs BAH ${fmtPct(r.bah)} (${fmtPct(r.ret - r.bah)}pp) in ${year}`;
+        }
+        tr.append(td);
+      }
+      tb.append(tr);
+    }
+    t.append(tb);
+    const wrap = el("div", "table-wrap");
+    wrap.append(t);
+    box.append(wrap);
+    box.append(el("div", "note dim", "✓ beats BAH that calendar year · ✗ below BAH — the per-regime view"));
+    $("#yr-count").textContent = `${years.length} years`;
+  }
+
+  // ---------- cost sensitivity (0 / 0.1 / 0.3% per-side bars) ----------
+  function renderCosts() {
+    const box = $("#cost-box");
+    box.textContent = "";
+    const p = panelData();
+    $("#cost-count").textContent = "";
+    if (!p) { box.append(el("div", "empty", "waiting for /deepreplay…")); return; }
+    const sum = p.summary.ok === true ? p.summary : null;
+    if (!sum || !sum.costs.length) {
+      const why = p.mode === "fallback"
+        ? "the 0/0.1/0.3% cost sweep lives in summary.json (the 6-month fallback md bakes fees at 0.003%/side + 0.05% slippage)"
+        : panelNote(p.summary) ?? "no cost rows parsed from summary.json";
+      box.append(el("div", "empty", why));
+      return;
+    }
+    // group by strategy (+ticker when present), prefer CAGR, fall back to total
+    const groups = new Map();
+    for (const r of sum.costs) {
+      const key = r.ticker ? `${r.strategy}@${r.ticker}` : r.strategy;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    const valOf = (r) => (r.cagr !== null ? { v: r.cagr, m: "CAGR" } : r.total !== null ? { v: r.total, m: "total" } : null);
+    let maxAbs = 0, metric = null;
+    for (const rows of groups.values()) {
+      for (const r of rows) {
+        const v = valOf(r);
+        if (v) { maxAbs = Math.max(maxAbs, Math.abs(v.v)); metric = metric ?? v.m; }
+      }
+    }
+    if (maxAbs <= 0) { box.append(el("div", "empty", "cost rows present but no CAGR/total values parsed")); return; }
+    for (const [key, rows] of groups) {
+      const g = el("div", "cost-group");
+      const head = el("div", "cg-head");
+      const [name, ticker] = key.includes("@") ? [key.split("@")[0], key.split("@")[1]] : [key, null];
+      head.append(el("span", "cg-name", name));
+      if (ticker) head.append(el("span", "cg-ticker", ticker));
+      g.append(head);
+      // one bar per cost level present in the data (0 / 0.1 / 0.3)
+      const byCost = new Map();
+      for (const r of rows) {
+        const c = r.costPct === null ? -1 : Math.round(r.costPct * 10);
+        if (!byCost.has(c)) byCost.set(c, r);
+      }
+      const levels = [...byCost.keys()].sort((a, b) => a - b);
+      levels.forEach((c, idx) => {
+        const r = byCost.get(c);
+        const v = valOf(r);
+        const row = el("div", `cost-row c${Math.min(2, Math.max(0, idx))}`);
+        row.append(el("span", "cr-label", r.costPct !== null ? `${r.costPct}%/side` : "cost ?"));
+        const track = el("span", "cr-track");
+        const fill = el("span", "cr-fill");
+        const w = v ? Math.max(1.5, (Math.abs(v.v) / maxAbs) * 100) : 0;
+        fill.style.width = `${w.toFixed(1)}%`;
+        track.append(fill);
+        row.append(track);
+        const val = el("span", `cr-val ${v && v.v < 0 ? "neg" : v && v.v > 0 ? "pos" : ""}`, v ? fmtPct(v.v) : "—");
+        val.title = v ? `${v.m} at ${r.costPct ?? "?"}%/side${r.maxdd !== null ? ` · maxDD ${fmtPct(r.maxdd)}` : ""}${r.trades !== null ? ` · ${fmtInt(r.trades)} trips` : ""}${r.winRate !== null ? ` · win ${fmtPct(r.winRate, 1)}` : ""}` : "";
+        row.append(val);
+        g.append(row);
+      });
+      box.append(g);
+    }
+    $("#cost-count").textContent = `${groups.size} accounts · ${metric ?? "?"}`;
+    const lesson = el("div", "cost-lesson");
+    lesson.append(el("span", "warn", "The lesson: "), el("span", "", "per-side costs compound brutally at 15-minute frequency — watch the same strategy's bar shrink from 0% to 0.1% to 0.3% and how many flip negative."));
+    box.append(lesson);
+  }
+
+  // ---------- coverage matrix (source × ticker × years, honest gaps) ----------
+  function renderCoverage() {
+    const box = $("#cov-box");
+    box.textContent = "";
+    const p = panelData();
+    $("#cov-count").textContent = "";
+    if (!p) { box.append(el("div", "empty", "waiting for /deepreplay…")); return; }
+    const sum = p.summary.ok === true ? p.summary : null;
+    const fb = p.fallback.ok === true ? p.fallback : null;
+    const rows = sum && sum.coverage.length ? sum.coverage : null;
+    if (!rows && !fb) {
+      box.append(el("div", "empty", panelNote(p.summary) ?? panelNote(p.fallback) ?? "no coverage data"));
+      return;
+    }
+    const t = el("table", "data");
+    const thead = el("thead");
+    const hr = el("tr");
+    for (const [label, num] of [["Source", 0], ["Ticker", 0], ["Bars", 1], ["First bar", 0], ["Last bar", 0], ["Years", 0]]) {
+      hr.append(el("th", num ? "num" : "", label));
+    }
+    thead.append(hr);
+    t.append(thead);
+    const tb = el("tbody");
+    let n = 0;
+    if (rows) {
+      for (const r of rows) {
+        const tr = el("tr");
+        const td = (text, cls) => tr.append(el("td", cls, text));
+        td(r.source ?? "—", r.source ? "" : "cl-warn");
+        td(r.ticker, "cl-t0");
+        td(r.bars !== null ? fmtInt(r.bars) : "—", "num");
+        td(r.first ?? "—", r.first ? "" : "cl-warn");
+        td(r.last ?? "—", r.last ? "" : "cl-warn");
+        td(r.years.length ? r.years.join(", ") : "—", r.years.length ? "" : "cl-warn");
+        tb.append(tr);
+        n++;
+      }
+    } else if (fb) {
+      for (const r of fb.coverage) {
+        const tr = el("tr");
+        const td = (text, cls) => tr.append(el("td", cls, text));
+        td("md fallback", "cl-warn");
+        td(r.ticker, "cl-t0");
+        td(fmtInt(parseInt(r.bars, 10) || NaN), "num");
+        td(r.first || "—");
+        td(r.last || "—");
+        td("—", "cl-warn");
+        tb.append(tr);
+        n++;
+      }
+    }
+    t.append(tb);
+    const wrap = el("div", "table-wrap");
+    wrap.append(t);
+    box.append(wrap);
+    if (!n) box.append(el("div", "empty", "coverage section present but empty — honest gaps"));
+    else box.append(el("div", "note dim", "— marks an honest gap (field absent in the source data)"));
+    $("#cov-count").textContent = n ? `${n} rows` : "";
+  }
+
+  // ---------- verdict (verbatim + standing caveats) ----------
+  function renderVerdict() {
+    const box = $("#vd-box");
+    box.textContent = "";
+    const p = panelData();
+    $("#vd-count").textContent = "";
+    if (!p) { box.append(el("div", "empty", "waiting for /deepreplay…")); return; }
+    const sum = p.summary.ok === true ? p.summary : null;
+    const fb = p.fallback.ok === true ? p.fallback : null;
+    const verdict = (sum && sum.verdict) || (fb && fb.warning) || null;
+    if (verdict) {
+      box.append(el("div", "vd-quote", verdict));
+      $("#vd-count").textContent = "verbatim";
+    } else {
+      box.append(el("div", "empty", "no verdict published yet — the deep-replay worker's one-paragraph honest verdict will appear here verbatim"));
+    }
+    if (sum && sum.notes.length) {
+      for (const nt of sum.notes) box.append(el("div", "note", nt));
+    }
+    // standing caveats: always shown, never data-conditional
+    const cv = el("div", "vd-caveats");
+    const caveat = (mark, strong, text) => {
+      const row = el("div", "cv");
+      row.append(el("span", "cv-mark", mark));
+      const body = el("span", "");
+      body.append(el("strong", "", strong), el("span", "", text));
+      row.append(body);
+      return row;
+    };
+    cv.append(caveat("▲ ", "Synthetic vs real — ", "the premium strategy's replay rows use a SYNTHETIC premium series (no IOPV history is published anywhere); they demonstrate trade mechanics only and carry zero statistical meaning."));
+    cv.append(caveat("▲ ", "Regime weakness — ", "each window is one market regime; a strategy that wins in this regime may lose in the next. Check the yearly table per regime, not just the headline."));
+    cv.append(caveat("▲ ", "Paper fills — ", "simulated money, ADR-002 paper fills with modeled fees/slippage; execution reality will differ."));
+    box.append(cv);
+  }
+
+  function renderAll() {
+    renderStamp();
+    renderBanner();
+    renderStatus();
+    renderEquity();
+    renderYearly();
+    renderCosts();
+    renderCoverage();
+    renderVerdict();
+  }
+
+  // ---------- tile collapse (persisted, privacy fail-open) ----------
+  const TILE_KEY = "pi-deepreplay-tiles";
+  function initTiles() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(TILE_KEY) ?? "{}"); } catch { saved = {}; }
+    for (const btn of document.querySelectorAll(".tile-toggle")) {
+      const id = btn.getAttribute("data-tile");
+      const tile = document.getElementById(id);
+      if (!tile) continue;
+      const set = (collapsed) => {
+        tile.classList.toggle("collapsed", collapsed);
+        btn.textContent = collapsed ? "+" : "\u2212";
+        btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      };
+      set(!!saved[id]);
+      btn.addEventListener("click", () => {
+        const nowCollapsed = !tile.classList.contains("collapsed");
+        set(nowCollapsed);
+        try {
+          const cur = JSON.parse(localStorage.getItem(TILE_KEY) ?? "{}");
+          cur[id] = nowCollapsed;
+          localStorage.setItem(TILE_KEY, JSON.stringify(cur));
+        } catch { /* privacy fail-open */ }
+      });
+    }
+  }
+
+  // ---------- boot ----------
+  initTiles();
+  renderBridge();
+  renderAll();
+  pollState();
+  pollPanel();
+  setInterval(pollState, 5000);
+  setInterval(withInFlight(pollPanel), 60000);
+  setInterval(() => renderStamp(), 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") { pollState(); pollPanel(); }
+  });
+})();
+</script>
+</body>
+</html>
