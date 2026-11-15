@@ -98,7 +98,7 @@ loop ends only when top-level acceptance passes: coordinator (filesystem-verifie
 
 ## 4. Expertise profiles — attachable at any node
 
-The eighteen roles are **expertise profiles, not layers or positions**. A profile changes skills, standards, and the
+The eighteen roles are **expertise profiles, not layers or positions** (task-decomposition-primary, roles-as-expertise: ADR-001 in `docs/decisions.md`). A profile changes skills, standards, and the
 tool allowlist — never dispatch rights: any node may spawn children (budget-bounded) and carry any profile (a coder
 node spawns scout children for repo facts; a reviewer node, focused reviewers). "Typical children" = the usual spawn
 set; deviation is a judgment. No separate "worker" row: a spawned agent is the same node type — profile sets skills,
