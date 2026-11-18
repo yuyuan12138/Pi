@@ -3142,7 +3142,10 @@
     // escaping beyond what mdEscape already did, and names with spaces or
     // exotic characters stay literal text.
     s = s.replace(/(^|[\s(])(\/file\/[A-Za-z0-9][A-Za-z0-9._-]*)/g, (m, pre, ref) => {
-      stash.push('<a href="' + ref + '" download target="_blank" rel="noopener noreferrer">' + ref + "</a>");
+      // Resolve against the current directory so links work under sub-path
+      // deployments (e.g. nginx /pi-bridge/ with prefix stripped); "/" at root.
+      const baseDir = location.pathname.endsWith("/") ? location.pathname : location.pathname.replace(/\/[^/]*$/, "/");
+      stash.push('<a href="' + baseDir + ref.replace(/^\//, "") + '" download target="_blank" rel="noopener noreferrer">' + ref + "</a>");
       return pre + "\x00" + (stash.length - 1) + "\x00";
     });
     s = mdEmphasis(s);
