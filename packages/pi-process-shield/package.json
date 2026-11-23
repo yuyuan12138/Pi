@@ -1,0 +1,40 @@
+{
+  "name": "pi-process-shield",
+  "version": "0.1.0",
+  "description": "Process-level crash shield for pi — classifies unhandled rejections and uncaught exceptions; network-class failures are logged (deduped, one line) and survived, anything else exits(1) to preserve crash semantics.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "keywords": [
+    "pi",
+    "pi-package",
+    "extension",
+    "process",
+    "crash-shield",
+    "unhandledRejection"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/extension.ts"
+    ]
+  },
+  "files": [
+    "src/",
+    "tests/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/",
+    "check": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.0",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}
