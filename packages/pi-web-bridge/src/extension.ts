@@ -197,7 +197,20 @@ export default function webBridge(pi: ExtensionAPI) {
   // Displayable web-chat custom message: wake the idle agent exactly as before;
   // while a turn streams, main-target messages steer into it instead of waiting.
   const inject = createInjector(
-    (message, options) => { pi.sendMessage(message, options); },
+    (message, options) => {
+      // pi.sendMessage returns a Promise<void> that REJECTS when the run cannot
+      // start (aborted/compacting/broken session state — exactly what an outage
+      // leaves behind). Floating that promise made the rejection UNHANDLED, and
+      // Node escalates an unhandled rejection to an uncaught exception — pi's
+      // terminal layer then exits the whole session. pi core guards its own
+      // sendCustomMessage call with .catch; the extension-facing API does not,
+      // so guard here. Promise.resolve also tolerates sync/void return shapes.
+      // Delivery is fire-and-forget as before (inject already reported
+      // acceptance); a failed delivery is logged, never fatal.
+      Promise.resolve(pi.sendMessage(message, options)).catch((e: unknown) => {
+        log(`inject delivery failed (ignored): ${(e as Error)?.message ?? e}`);
+      });
+    },
     () => streaming,
     log,
   );

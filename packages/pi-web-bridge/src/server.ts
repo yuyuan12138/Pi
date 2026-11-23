@@ -168,16 +168,40 @@ export function createBridgeServer(deps: BridgeDeps): BridgeServer {
     });
   });
 
+  // Default bind/serve error sink: a listen failure with no other listener
+  // (standalone server, tests) must not become an uncaught exception and kill
+  // the process. When the embedder attached its own handler (extension.ts's
+  // EADDRINUSE retry), that handler acts and this one stays silent.
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    if (server.listenerCount("error") > 1) return;
+    log(`server error (ignored): ${err?.message ?? err}`);
+  });
+
   // Track every open TCP socket so shutdown can force-kill keep-alive
   // connections (see closeBridge).
   const sockets = new Set<Socket>();
   server.on("connection", (socket: Socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
+    // Outage boundary: a dying tunnel/browser surfaces as ECONNRESET/EPIPE on
+    // the raw socket. Node's http internals usually absorb these, but an
+    // uncaught 'error' event here would kill the whole pi process (its
+    // terminal layer exits on any uncaughtException) — so guarantee the
+    // listener exists and log for diagnosis. Client-connection errors are
+    // always noise: log and keep serving.
+    socket.on("error", (err: Error) => log(`client socket error (ignored): ${err.message}`));
   });
   let bridgeClosed = false;
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    // Outage boundary: a client that dies mid-request (tunnel RST, browser
+    // closed, network drop) makes the request/response streams emit 'error'.
+    // Without a listener Node escalates to an uncaught exception — a dead
+    // browser must never take the session down. readBodyRaw attaches its own
+    // req 'error' listener on body routes; these are the boundary for every
+    // route (GETs never consume a body). Both are pure log-and-continue.
+    req.on("error", (err: Error) => log(`request stream error (ignored): ${err.message}`));
+    res.on("error", (err: Error) => log(`response write error (ignored): ${err.message}`));
     const port = req.socket.localPort ?? 0;
     if (!hostAllowed(req.headers.host, port)) return sendJson(res, 403, { ok: false, error: "forbidden host" });
     if (!originAllowed(req.headers.origin, port)) return sendJson(res, 403, { ok: false, error: "forbidden origin" });
@@ -374,6 +398,11 @@ export function createBridgeServer(deps: BridgeDeps): BridgeServer {
       });
       const rs = createReadStream(target);
       rs.on("error", () => { try { res.destroy(); } catch { /* socket gone */ } });
+      // Client vanished mid-download (tunnel death): pipe() only unpipes, it
+      // never destroys the source — the paused stream would hold the fd open
+      // for the life of the process. Destroying on res close frees it (a
+      // no-op on normal completion, where the stream already ended).
+      res.on("close", () => { try { rs.destroy(); } catch { /* already closed */ } });
       rs.pipe(res);
       return;
     }
