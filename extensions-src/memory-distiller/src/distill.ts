@@ -18,6 +18,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { DistillerState, type LastRunSummary } from "./state.js";
 import { scanSessionDeltas } from "./scan.js";
 import {
+	DEFAULT_LLM_TIMEOUT_MS,
 	bindStreamSimple,
 	llmExtractAtoms,
 	ruleExtractAtoms,
@@ -146,7 +147,7 @@ export async function runDistillation(
 	if (model && streamSimple && authOk) {
 		const timeoutMs = opts.trigger.startsWith("shutdown")
 			? (deps.shutdownLlmTimeoutMs ?? 12_000)
-			: (deps.idleLlmTimeoutMs ?? 45_000);
+			: (deps.idleLlmTimeoutMs ?? DEFAULT_LLM_TIMEOUT_MS);
 		try {
 			drafts = await llmExtractAtoms(scan.candidates, { model, streamSimple, timeoutMs });
 			stats.llmUsed = true;
