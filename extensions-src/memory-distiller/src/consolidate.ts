@@ -42,7 +42,7 @@ import { atomFlagged } from "./atoms-file.js";
 import { projectSlugFor, utcDateStamp } from "./atoms-file.js";
 import type { Atom, ConceptCluster, ConsolidateRunStats } from "./types.js";
 
-export const DEFAULT_CONSOLIDATE_LLM_TIMEOUT_MS = Number.parseInt(process.env.PI_DISTILLER_LLM_TIMEOUT_MS || "", 10) || 180_000; // GLM reasoning tax: 45s starved extraction
+export const DEFAULT_CONSOLIDATE_LLM_TIMEOUT_MS = Number.parseInt(process.env.PI_DISTILLER_LLM_TIMEOUT_MS || "", 10) || 300_000; // GLM reasoning tax: 45s starved extraction
 /** Idle hook fires only with at least this many new atoms since the last run. */
 export const DEFAULT_IDLE_MIN_NEW_ATOMS = 40;
 /** Minimum hours between idle-triggered consolidations (trigger-storm floor). */
