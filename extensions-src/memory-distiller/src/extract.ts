@@ -41,7 +41,9 @@ export const MAX_LLM_BLOCKS = 40;
 export const MAX_ATOMS_PER_RUN = 24;
 export const MAX_CLAIM_CHARS = 600;
 export const MIN_CLAIM_CHARS = 16;
-export const DEFAULT_LLM_TIMEOUT_MS = 45_000;
+export const DEFAULT_LLM_TIMEOUT_MS = Number.parseInt(
+	process.env.PI_DISTILLER_LLM_TIMEOUT_MS || "", 10,
+) || 180_000; // GLM reasoning tax: extraction turns routinely think 50-120s; 45s starved the LLM path
 
 /** Normalize a claim into the dedup key form. */
 export function normalizeClaim(claim: string): string {
