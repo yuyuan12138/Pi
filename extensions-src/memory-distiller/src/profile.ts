@@ -38,7 +38,7 @@ export const DEFAULT_PROFILE_STALE_DAYS = 30;
 export const DEFAULT_PROFILE_MIN_NEW_ATOMS = 15;
 const MAX_SOURCE_BLOCKS = 60;
 const MAX_SOURCE_BLOCK_CHARS = 4000;
-const DEFAULT_LLM_TIMEOUT_MS = 45_000;
+const DEFAULT_LLM_TIMEOUT_MS = Number.parseInt(process.env.PI_DISTILLER_LLM_TIMEOUT_MS || "", 10) || 180_000; // GLM reasoning tax: 45s starved extraction
 const RULE_MAX_PREFERENCES = 8;
 
 export type StreamSimpleFn = (
