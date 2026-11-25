@@ -37,7 +37,7 @@ import {
 	parseLlmClusters,
 	ruleClusterAtoms,
 } from "./cluster.js";
-import type { StreamSimpleFn } from "./extract.js";
+import { bindStreamSimple, type StreamSimpleFn } from "./extract.js";
 import { atomFlagged } from "./atoms-file.js";
 import { projectSlugFor, utcDateStamp } from "./atoms-file.js";
 import type { Atom, ConceptCluster, ConsolidateRunStats } from "./types.js";
@@ -366,7 +366,7 @@ export async function runConsolidation(
 	// --- clustering: LLM when possible, rules otherwise (fail-open) ---------
 	let clusters: ConceptCluster[];
 	const model = opts.model as Model<any> | undefined;
-	const streamSimple = opts.modelRegistry?.streamSimple;
+	const streamSimple = bindStreamSimple(opts.modelRegistry);
 	let authOk = false;
 	if (model && streamSimple && typeof opts.modelRegistry?.hasConfiguredAuth === "function") {
 		try {

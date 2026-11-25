@@ -29,6 +29,7 @@ import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { bindStreamSimple } from "./extract.js";
 import type { ProfileRunStats } from "./types.js";
 
 export const MAX_PROFILE_BYTES = 2048;

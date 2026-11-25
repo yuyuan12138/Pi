@@ -23,6 +23,20 @@ export type StreamSimpleFn = (
 	options?: SimpleStreamOptions,
 ) => AssistantMessageEventStream;
 
+/**
+ * pi 1.5.0's ModelRegistry.streamSimple is a real method requiring `this.runtime` —
+ * never detach it (the unbound call throws "Cannot read properties of undefined
+ * (reading 'streamSimple')"). Bind the registry explicitly, mirroring
+ * pi-observational-memory's worker-stream.ts pattern.
+ */
+export function bindStreamSimple(
+	registry?: { streamSimple?: StreamSimpleFn } | null,
+): StreamSimpleFn | undefined {
+	const raw = registry?.streamSimple;
+	if (!raw) return undefined;
+	return (model, context, options) => raw.call(registry, model, context, options);
+}
+
 export const MAX_LLM_BLOCKS = 40;
 export const MAX_ATOMS_PER_RUN = 24;
 export const MAX_CLAIM_CHARS = 600;

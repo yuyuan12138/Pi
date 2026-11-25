@@ -18,6 +18,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { DistillerState, type LastRunSummary } from "./state.js";
 import { scanSessionDeltas } from "./scan.js";
 import {
+	bindStreamSimple,
 	llmExtractAtoms,
 	ruleExtractAtoms,
 	MAX_ATOMS_PER_RUN,
@@ -133,7 +134,7 @@ export async function runDistillation(
 	// --- extraction: LLM when possible, rules otherwise (fail-open) ---------
 	let drafts: AtomDraft[];
 	const model = deps.model as Model<any> | undefined;
-	const streamSimple = deps.modelRegistry?.streamSimple;
+	const streamSimple = bindStreamSimple(deps.modelRegistry);
 	let authOk = false;
 	if (model && streamSimple && typeof deps.modelRegistry?.hasConfiguredAuth === "function") {
 		try {
