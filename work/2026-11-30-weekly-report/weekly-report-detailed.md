@@ -13,7 +13,15 @@
 
 **问题**：全领域在给"车"（agent）测速，我们要造量"修车厂"（改进器）的尺子。测量拆两级台阶：一次因果可归因的改进步（同算力安慰剂对照）→ 复利主张（改进能力跨代持续为正、单位增益成本逐代下降），后者无现有基准测过（docs/metrics-preregistration-v1.md）。
 
-**实验链**（完整版见 docs/project-narrative-report.md）：
+**论文调研与选题（本周前期工作）**：
+
+- 三轮调研：ICLR 2026 全量录用扫描（5,476 篇标题 → 8 个研究前沿 + 专设 RSI workshop）；arXiv 定向检索——把"误差接口"当处理变量的 ~20 组 query + 全文核查，零命中；定义演变调研（Gödel Machine 2003 → 权重时代 → 系统时代 2025-26）。产出 docs/rsi-landscape-survey-2026-11.md（11-25 commit）。
+- 六个前沿各取所用的代表工作：DGM/HGM（精读，meta 层人类冻结）、SelfImprove-Bench（跨任务持久性定义、87.9% 编辑打在 prompt/memory）、MC-EvoBench（"无对照不许宣称" + 四条件归因协议）、solver-verifier gap 理论锚（2507.00075，摘要级）、误差接口近邻 2611.29807/2608.19303（证明瓶颈存在但杠杆都在 agent 侧）、ReasoningBank（摘要级，最拥挤前沿）。
+- 三个硬结论定了选题：(a) 没有论文把 improver 本身当演化单元测量；(b) 没有论文把 world→agent 误差信号当处理变量；(c) evolving-benchmark 线已有 ICLR/arXiv 存在——评估窗口在关闭，所以实验先行。
+- Contribution 定义 v1 落档（docs/contribution-definition-v1.md）："一次因果可归因的改进步（安慰剂对照）→ 越改越会改（复利检验）"两级测量；两个杀手对照（安慰剂改进器 + 等token反思基线）从第一天设计进协议；kill conditions 预注册（安慰剂≈真 → 转负结果论文；反思≈接口 → 退为纯 benchmark）。
+- 完整叙事已整理成 docs/project-narrative-report.md（调研→选题→贡献→实验链，10+1 轮自审）。
+
+**实验链**：
 
 - **E0 噪声地板**：同配置裸学生 8 次全败（0/8），请求计数变异系数 26.5%。成功维度 σ=0 不是"没有噪声"而是"没有信息"——考题地板退化；教训固化为制度化门禁：开考前先校准考题。
 - **E1 四臂**：gpt-oss-120b 上首次上桌四老师对照（真改代码 / 惰性镜像 / 只注入建议 / 最小人工修复）。决定性两臂扩到 n=5：oracle 4/5 对 real 0/5（Fisher 精确 p=0.0476）。**发现 D：瓶颈不在"修"，在"迁移"**——真老师交付 7 处跨三表面的语法干净编辑，但学生对部署的 helper 表面零调用；能力面与信息面（学生决策回路真正路过的通道）被分开（work/2026-11-26-e1-four-arms/RESULTS.md）。
