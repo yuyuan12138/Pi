@@ -382,7 +382,7 @@ export async function runProfileRefresh(
 	}
 
 	const model = opts.model as Model<any> | undefined;
-	const streamSimple = opts.modelRegistry?.streamSimple;
+	const streamSimple = bindStreamSimple(opts.modelRegistry);
 	let body: string;
 	let authOk = false;
 	if (model && streamSimple && typeof opts.modelRegistry?.hasConfiguredAuth === "function") {
