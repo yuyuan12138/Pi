@@ -9,8 +9,17 @@
 // Per-category semantics:
 //   edit_write                   — enforce mode DENIES edit/write whose target
 //                                  resolves outside the effective allowlist
-//                                  (code defaults ∪ config "allow" ∪ env).
-//                                  Observe mode logs only.
+//                                  (code defaults ∪ config "allow" ∪ env),
+//                                  UNLESS config "editWrite" is "deny-all", in
+//                                  which case EVERY edit/write in the main
+//                                  session is denied regardless of any allowlist
+//                                  (pattern edit_write_deny_all). Observe mode
+//                                  logs only. User decision 2026-12-09: with
+//                                  "editWrite": "deny-all" the main coordinator
+//                                  never edits directly — 任务一律派子代理 (all
+//                                  modifications go through dispatched subagents).
+//                                  Restore allowlist behavior with
+//                                  "editWrite": "allowlist".
 //   dispatch_missing_project_tag — enforce mode DENIES subagent_spawn without the
 //                                  literal [project:<name>] token. Observe logs only.
 //   dispatch_unknown_project     — enforce mode DENIES a subagent_spawn whose
@@ -132,6 +141,16 @@ export function editWriteDenyReason(toolName, targetPath, allowlist, logPath) {
   );
 }
 
+/** Actionable deny reason when edit/write is unconditionally disabled (editWrite=deny-all). */
+export function editWriteDenyAllReason(toolName, targetPath, logPath) {
+  return (
+    `pi-coordinator-guard (enforce, editWrite=deny-all): ${toolName} on ${JSON.stringify(targetPath)} is BLOCKED — ` +
+    `main-session edit/write is unconditionally disabled (任务一律派子代理: dispatch all modifications to subagents). ` +
+    `Set "editWrite": "allowlist" in ~/.pi/agent/coordinator-guard.json to restore allowlist behavior. ` +
+    `Decision logged to ${logPath}.`
+  );
+}
+
 /** Actionable deny reason for an untagged subagent_spawn dispatch. */
 export function spawnDenyReason(logPath) {
   return (
@@ -201,6 +220,20 @@ export function createGuard(options = {}) {
       const allowlist = pinnedAllowlist ?? buildAllowlist(cfg.allow, envSource);
 
       let { category, pattern, excerpt } = classifyToolCall(event?.toolName, event?.input, { allowlist });
+
+      // editWrite=deny-all (user policy 2026-12-09): every edit/write in the main
+      // session is a violation, allowlisted or not. Applied BEFORE the allowlist
+      // verdict matters — even an allowlisted (previously passthrough) call is
+      // reclassified. Observe mode still logs would_deny via the shared path below.
+      if (
+        cfg.editWrite === "deny-all" &&
+        (event?.toolName === "edit" || event?.toolName === "write") &&
+        category === "passthrough"
+      ) {
+        category = "edit_write";
+        pattern = "edit_write_deny_all";
+        excerpt = head(String(event?.input?.path ?? ""));
+      }
       let unknownTag = null;
       let registeredIds = null;
       if (event?.toolName === "subagent_spawn" && category === "passthrough") {
@@ -289,7 +322,13 @@ export function createGuard(options = {}) {
 
       if (deny) {
         if (category === "edit_write") {
-          return { block: true, reason: editWriteDenyReason(event?.toolName, excerpt, allowlist, logPath) };
+          return {
+            block: true,
+            reason:
+              pattern === "edit_write_deny_all"
+                ? editWriteDenyAllReason(event?.toolName, excerpt, logPath)
+                : editWriteDenyReason(event?.toolName, excerpt, allowlist, logPath),
+          };
         }
         if (category === "dispatch_unknown_project") {
           return { block: true, reason: unknownProjectDenyReason(unknownTag, registeredIds, logPath) };

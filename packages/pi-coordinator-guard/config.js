@@ -5,7 +5,14 @@
 // actually changed: mode/allowlist edits apply LIVE, without /reload.
 //
 // Schema (v1):
-//   { "version": 1, "mode": "observe" | "enforce", "allow": ["/abs/path", ...] }
+//   { "version": 1, "mode": "observe" | "enforce", "allow": ["/abs/path", ...],
+//     "editWrite": "allowlist" | "deny-all" }   (optional, additive — version stays 1)
+//
+// "editWrite" (optional): "allowlist" (or absent) → edit/write governed by the
+// effective allowlist (code defaults ∪ config "allow" ∪ env) as before;
+// "deny-all" → edit/write is ALWAYS denied in the main session in enforce mode,
+// regardless of any allowlist root. User policy 2026-12-09: all modifications
+// via subagents — the main coordinator never edits directly.
 //
 // Failure posture: any problem (missing file, unreadable, corrupt JSON, wrong
 // schema/version) falls back SAFE to { mode: "observe", allow: [] }. Parse and
@@ -34,7 +41,9 @@ export function safeDefaultConfig() {
  * "version", or a "mode" that is neither "observe" nor "enforce" — the loader
  * turns any throw into the safe default plus one logged error. "allow" must be
  * an array when present; entries are filtered to non-empty trimmed strings.
- * Returns { mode, allow }; a missing "mode" means "observe".
+ * Returns { mode, allow, editWrite }; a missing "mode" means "observe".
+ * "editWrite", when present, must be "allowlist" or "deny-all"; absent means
+ * "allowlist" (backward-compatible additive key, version stays 1).
  */
 export function parseConfigText(text) {
   let doc;
@@ -57,7 +66,14 @@ export function parseConfigText(text) {
     if (!Array.isArray(doc.allow)) throw new Error(`"allow" must be an array of path strings`);
     allow = doc.allow.map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean);
   }
-  return { mode: doc.mode ?? "observe", allow };
+  let editWrite;
+  if (doc.editWrite !== undefined) {
+    if (doc.editWrite !== "allowlist" && doc.editWrite !== "deny-all") {
+      throw new Error(`"editWrite" must be "allowlist" or "deny-all", got ${JSON.stringify(doc.editWrite)}`);
+    }
+    editWrite = doc.editWrite;
+  }
+  return { mode: doc.mode ?? "observe", allow, editWrite };
 }
 
 /**

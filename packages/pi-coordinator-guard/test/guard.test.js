@@ -734,6 +734,50 @@ describe("extension wiring", () => {
     assert.equal(readLines(p)[0].category, "dispatch_missing_project_tag");
   });
 
+  test("editWrite=deny-all (config): main-session edit/write is unconditionally denied", async () => {
+    const p = tempLogPath();
+    const cfg = join(tempDir(), "cfg.json");
+    writeConfig(cfg, { version: CONFIG_VERSION, mode: "enforce", allow: [], editWrite: "deny-all" }, 10_000_000);
+    const handler = createGuard({ env: noGuardEnv(), logPath: p, configPath: cfg });
+    // (a) an edit INSIDE a formerly-allowlisted default path (/Users/yuyuan/projects) is blocked
+    const result = await handler({ toolCallId: "da1", toolName: "edit", input: { path: "/Users/yuyuan/projects/x.txt" } });
+    assert.equal(result?.block, true);
+    assert.match(result.reason, /任务一律派子代理/);
+    assert.match(result.reason, /editWrite.*allowlist/);
+    const line = readLines(p)[0];
+    assert.equal(line.decision, "denied");
+    assert.equal(line.pattern, "edit_write_deny_all");
+
+    // (b) observe mode: no block, decision would_deny
+    const pObs = tempLogPath();
+    const cfgObs = join(tempDir(), "cfg-obs.json");
+    writeConfig(cfgObs, { version: CONFIG_VERSION, mode: "observe", allow: [], editWrite: "deny-all" }, 10_000_001);
+    const handlerObs = createGuard({ env: noGuardEnv(), logPath: pObs, configPath: cfgObs });
+    const rObs = await handlerObs({ toolName: "write", input: { path: "/Users/yuyuan/projects/y.txt" } });
+    assert.equal(rObs, undefined);
+    assert.equal(readLines(pObs)[0].decision, "would_deny");
+    assert.equal(readLines(pObs)[0].pattern, "edit_write_deny_all");
+
+    // (c) absent editWrite key: existing allowlist behavior — inside-allowlist passes
+    const pAbs = tempLogPath();
+    const cfgAbs = join(tempDir(), "cfg-abs.json");
+    writeConfig(cfgAbs, { version: CONFIG_VERSION, mode: "enforce", allow: [] }, 10_000_002);
+    const handlerAbs = createGuard({ env: noGuardEnv(), logPath: pAbs, configPath: cfgAbs, allowlist: ["/Users/yuyuan/projects"] });
+    assert.equal(await handlerAbs({ toolName: "edit", input: { path: "/Users/yuyuan/projects/ok.txt" } }), undefined);
+    // outside-allowlist still denied with the classic reason
+    const rOut = await handlerAbs({ toolName: "edit", input: { path: "/elsewhere/z.txt" } });
+    assert.equal(rOut?.block, true);
+    assert.doesNotMatch(rOut.reason, /deny-all/);
+
+    // (d) explicit "allowlist" value: identical to absent
+    const pExp = tempLogPath();
+    const cfgExp = join(tempDir(), "cfg-exp.json");
+    writeConfig(cfgExp, { version: CONFIG_VERSION, mode: "enforce", allow: [], editWrite: "allowlist" }, 10_000_003);
+    const handlerExp = createGuard({ env: noGuardEnv(), logPath: pExp, configPath: cfgExp, allowlist: ["/Users/yuyuan/projects"] });
+    assert.equal(await handlerExp({ toolName: "write", input: { path: "/Users/yuyuan/projects/ok2.txt" } }), undefined);
+    assert.throws(() => statSync(pExp), Error);
+  });
+
   test("enforce mode: allowlisted edit_write is not blocked", async () => {
     const p = tempLogPath();
     const handler = createGuard({ mode: "enforce", logPath: p, allowlist: ["/glue"] });
