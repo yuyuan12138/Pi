@@ -72,7 +72,11 @@ export function kbRootForConsolidation(cwd: string, kbRootOverride?: string): st
 }
 
 export function defaultConsolidateStatePath(): string {
-	return path.join(_homeDotPi(), "memory", "distiller", "consolidate-state.json");
+	// _homeDotPi() already returns the full FILE path (…/distiller/consolidate-state.json);
+	// joining "memory/distiller" onto it nested state inside the file path
+	// (consolidate-state.json/memory/distiller/…), so consolidation state was
+	// silently written into a bogus directory. Regression: loader test.
+	return _homeDotPi();
 }
 
 function _homeDotPi(): string {

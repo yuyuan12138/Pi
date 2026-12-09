@@ -332,3 +332,12 @@ describe("buildAtomBlocks", () => {
 		expect(blocks).toContain(`[1] (id=${a.id} kind=decision ts=${a.ts})`);
 	});
 });
+
+describe("defaultConsolidateStatePath (path-identity regression)", () => {
+	it("returns the state FILE path, never a directory to nest under (was consolidate-state.json/memory/distiller/…)", async () => {
+		const { defaultConsolidateStatePath } = await import("../src/consolidate.js");
+		const p = defaultConsolidateStatePath();
+		expect(p.endsWith("consolidate-state.json")).toBe(true);
+		expect(p.includes("consolidate-state.json/")).toBe(false);
+	});
+});
