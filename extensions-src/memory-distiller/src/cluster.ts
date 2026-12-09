@@ -67,7 +67,17 @@ export function parseLlmClusters(text: string, atoms: Atom[]): ConceptCluster[] 
 	const start = text.indexOf("[");
 	const end = text.lastIndexOf("]");
 	if (start === -1 || end <= start) throw new Error("no JSON array in model output");
-	const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+	// Models in Chinese-flavored contexts emit full-width punctuation inside JSON
+	// (e.g. atoms":[1，2]) which breaks JSON.parse at the first full-width char.
+	// Normalize only inside the sliced array; values are re-sanitized below.
+	const slice = text
+		.slice(start, end + 1)
+		.replace(/[\uFF0C\u3001]/g, ",")
+		.replace(/[\uFF1A]/g, ":")
+		.replace(/[\uFF1B]/g, ";")
+		.replace(/[\u201C\u201D]/g, '"')
+		.replace(/[\u2018\u2019]/g, "'");
+	const parsed: unknown = JSON.parse(slice);
 	if (!Array.isArray(parsed)) throw new Error("model output is not an array");
 	const clusters: ConceptCluster[] = [];
 	for (const item of parsed.slice(0, MAX_CLUSTERS_PER_RUN)) {

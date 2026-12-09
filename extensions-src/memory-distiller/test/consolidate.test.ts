@@ -97,6 +97,16 @@ describe("parseLlmClusters (validation discipline)", () => {
 		expect(out[0]!.atomIds).toEqual([atoms[2]!.id]);
 	});
 
+	it("normalizes full-width punctuation emitted in Chinese contexts (regression: atoms [1，2] broke JSON.parse at position 4)", () => {
+		const out = parseLlmClusters(
+			`[{"title":"水印","summary":"全角逗号回归","atoms":[1，2]}、{"title":"存储","summary":"","atoms":[3]}]`,
+			atoms,
+		);
+		expect(out).toHaveLength(2);
+		expect(out[0]!.atomIds).toEqual([atoms[0]!.id, atoms[1]!.id]);
+		expect(out[1]!.atomIds).toEqual([atoms[2]!.id]);
+	});
+
 	it("drops clusters with empty titles or out-of-range atom indexes", () => {
 		const out = parseLlmClusters(
 			`[{"title":"","summary":"","atoms":[1],"contradictions":[]},{"title":"X","summary":"","atoms":[99],"contradictions":[]},{"title":"Y","summary":"","atoms":[],"contradictions":[]}]`,
