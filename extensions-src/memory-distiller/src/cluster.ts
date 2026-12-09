@@ -63,22 +63,79 @@ export interface RawClusterParse {
  * bounded non-empty title, >=1 valid atom index, and contradictions whose
  * atom references resolve to real atoms (dropped otherwise, never guessed).
  */
-export function parseLlmClusters(text: string, atoms: Atom[]): ConceptCluster[] {
-	const start = text.indexOf("[");
-	const end = text.lastIndexOf("]");
-	if (start === -1 || end <= start) throw new Error("no JSON array in model output");
-	// Models in Chinese-flavored contexts emit full-width punctuation inside JSON
-	// (e.g. atoms":[1，2]) which breaks JSON.parse at the first full-width char.
-	// Normalize only inside the sliced array; values are re-sanitized below.
-	const slice = text
-		.slice(start, end + 1)
+/**
+ * Extract candidate JSON arrays from model output: full-width punctuation
+ * normalized, bracket-balanced under string/escape awareness (never naively
+ * first-[ to last-], which breaks when the model emits prose or a second
+ * array after the JSON — "Unexpected non-whitespace character after JSON").
+ */
+export function extractJsonArrayCandidates(text: string): string[] {
+	const normalized = text
 		.replace(/[\uFF0C\u3001]/g, ",")
 		.replace(/[\uFF1A]/g, ":")
 		.replace(/[\uFF1B]/g, ";")
 		.replace(/[\u201C\u201D]/g, '"')
 		.replace(/[\u2018\u2019]/g, "'");
-	const parsed: unknown = JSON.parse(slice);
-	if (!Array.isArray(parsed)) throw new Error("model output is not an array");
+	const out: string[] = [];
+	let i = normalized.indexOf("[");
+	while (i !== -1) {
+		let depth = 0;
+		let inStr = false;
+		let esc = false;
+		for (let j = i; j < normalized.length; j++) {
+			const ch = normalized[j];
+			if (inStr) {
+				if (esc) esc = false;
+				else if (ch === "\\") esc = true;
+				else if (ch === '"') inStr = false;
+				continue;
+			}
+			if (ch === '"') inStr = true;
+			else if (ch === "[") depth++;
+			else if (ch === "]") {
+				depth--;
+				if (depth === 0) {
+					out.push(normalized.slice(i, j + 1));
+					break;
+				}
+			}
+		}
+		const next = normalized.indexOf("[", i + 1);
+		i = next;
+	}
+	return out;
+}
+
+export function parseLlmClusters(text: string, atoms: Atom[]): ConceptCluster[] {
+	const candidates = extractJsonArrayCandidates(text);
+	if (candidates.length === 0) throw new Error("no JSON array in model output");
+	// Parse each balanced candidate; use the first that yields at least one
+	// valid cluster, else the last parseable one, else throw the first error.
+	let parsed: unknown;
+	let parsedAny = false;
+	let firstError: unknown;
+	let fallback: ConceptCluster[] | undefined;
+	for (const slice of candidates) {
+		let value: unknown;
+		try {
+			value = JSON.parse(slice);
+		} catch (err) {
+			if (firstError === undefined) firstError = err;
+			continue;
+		}
+		parsedAny = true;
+		if (!Array.isArray(value)) continue;
+		const clusters = validateClusters(value, atoms);
+		if (clusters.length > 0) return clusters;
+		if (fallback === undefined) fallback = clusters;
+	}
+	if (fallback !== undefined) return fallback;
+	if (!parsedAny) throw firstError instanceof Error ? firstError : new Error("model output is not a JSON array");
+	return [];
+}
+
+/** Validate a parsed cluster array: bounded titles, resolvable atom refs, honest contradictions. */
+function validateClusters(parsed: unknown[], atoms: Atom[]): ConceptCluster[] {
 	const clusters: ConceptCluster[] = [];
 	for (const item of parsed.slice(0, MAX_CLUSTERS_PER_RUN)) {
 		if (!item || typeof item !== "object" || Array.isArray(item)) continue;

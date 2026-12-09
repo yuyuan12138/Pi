@@ -341,3 +341,23 @@ describe("defaultConsolidateStatePath (path-identity regression)", () => {
 		expect(p.includes("consolidate-state.json/")).toBe(false);
 	});
 });
+
+describe("parseLlmClusters (trailing-junk robustness)", () => {
+	const atoms = [atom("alpha claim"), atom("beta claim"), atom("gamma claim")];
+	it("parses the first balanced array when the model emits prose after the JSON (regression: 'Unexpected non-whitespace character after JSON at position 57')", () => {
+		const out = parseLlmClusters(
+			`[{"title":"T","summary":"s","atoms":[1,2]}] 以上是聚类结果，共 2 个原子。`,
+			atoms,
+		);
+		expect(out).toHaveLength(1);
+		expect(out[0]!.atomIds).toEqual([atoms[0]!.id, atoms[1]!.id]);
+	});
+	it("skips a junk first array and uses a later valid one", () => {
+		const out = parseLlmClusters(
+			`[1,2] 示例格式。正式结果：[{"title":"Real","summary":"s","atoms":[3]}]`,
+			atoms,
+		);
+		expect(out).toHaveLength(1);
+		expect(out[0]!.atomIds).toEqual([atoms[2]!.id]);
+	});
+});
