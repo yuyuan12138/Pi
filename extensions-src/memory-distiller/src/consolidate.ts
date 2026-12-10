@@ -38,6 +38,7 @@ import {
 	ruleClusterAtoms,
 } from "./cluster.js";
 import { bindStreamSimple, type StreamSimpleFn } from "./extract.js";
+import { STRICT_JSON_RETRY_INSTRUCTION, isParseFailure, tagProseDegradeMessage } from "./llm-json.js";
 import { atomFlagged } from "./atoms-file.js";
 import { projectSlugFor, utcDateStamp } from "./atoms-file.js";
 import type { Atom, ConceptCluster, ConsolidateRunStats } from "./types.js";
@@ -368,7 +369,7 @@ export async function runConsolidation(
 	}
 
 	// --- clustering: LLM when possible, rules otherwise (fail-open) ---------
-	let clusters: ConceptCluster[];
+	let clusters: ConceptCluster[] | null = null;
 	const model = opts.model as Model<any> | undefined;
 	const streamSimple = bindStreamSimple(opts.modelRegistry);
 	let authOk = false;
@@ -380,9 +381,14 @@ export async function runConsolidation(
 		}
 	}
 	if (model && streamSimple && authOk) {
-		try {
+		// Layer 4 (2026-12-10): one bounded strict retry when the first output
+		// is unparseable (mirrors extract.ts). Transport/stop/timeout errors
+		// are NOT retried; llmUsed stays true because the model WAS called.
+		const callConsolidateLlm = (strict: boolean) => {
 			const context: Context = {
-				systemPrompt: consolidationSystemPrompt(),
+				systemPrompt: strict
+					? `${consolidationSystemPrompt()}\n\n${STRICT_JSON_RETRY_INSTRUCTION}。`
+					: consolidationSystemPrompt(),
 				messages: [
 					{
 						role: "user",
@@ -394,9 +400,10 @@ export async function runConsolidation(
 			const controller = new AbortController();
 			const timeoutMs = deps.llmTimeoutMs ?? DEFAULT_CONSOLIDATE_LLM_TIMEOUT_MS;
 			let raceTimer: ReturnType<typeof setTimeout> | undefined;
-			try {
-				const stream = streamSimple(model, context, { signal: controller.signal });
-				const message = await Promise.race([
+			return (async () => {
+				try {
+					const stream = streamSimple!(model!, context, { signal: controller.signal });
+					const message = await Promise.race([
 					stream.result(),
 					new Promise<never>((_resolve, reject) => {
 						raceTimer = setTimeout(() => {
@@ -412,21 +419,36 @@ export async function runConsolidation(
 					.filter((c): c is { type: "text"; text: string } => c.type === "text")
 					.map((c) => c.text)
 					.join("");
-				clusters = boundClusters(parseLlmClusters(text, atoms));
-				stats.llmUsed = true;
-			} finally {
-				if (raceTimer) clearTimeout(raceTimer);
-				controller.abort();
+					return boundClusters(parseLlmClusters(text, atoms));
+				} finally {
+					if (raceTimer) clearTimeout(raceTimer);
+					controller.abort();
+				}
+			})();
+		};		stats.llmUsed = true;
+		try {
+			clusters = await callConsolidateLlm(false);
+		} catch (firstErr) {
+			if (!isParseFailure(firstErr)) {
+				stats.degradedReason = `llm-error: ${firstErr instanceof Error ? firstErr.message.slice(0, 140) : String(firstErr)}`;
+				log("consolidation LLM failed; degrading to rule clustering:", firstErr);
+			} else {
+				try {
+					clusters = await callConsolidateLlm(true);
+				} catch (retryErr) {
+					const msg = (firstErr as { tagProse?: boolean })?.tagProse === true
+						? tagProseDegradeMessage()
+						: retryErr instanceof Error ? retryErr.message : String(retryErr);
+					stats.degradedReason = `llm-error: ${msg.slice(0, 140)}`;
+					log("consolidation LLM produced no valid JSON even after strict retry; degrading to rule clustering:", retryErr);
+				}
 			}
-		} catch (err) {
-			stats.degradedReason = `llm-error: ${err instanceof Error ? err.message.slice(0, 140) : String(err)}`;
-			log("consolidation LLM failed; degrading to rule clustering:", err);
-			clusters = boundClusters(ruleClusterAtoms(atoms));
+			if (clusters === null) clusters = boundClusters(ruleClusterAtoms(atoms));
 		}
 	} else {
 		stats.degradedReason = !model ? "no-model" : !streamSimple ? "no-registry-stream" : "auth-missing";
-		clusters = boundClusters(ruleClusterAtoms(atoms));
 	}
+	clusters = clusters ?? boundClusters(ruleClusterAtoms(atoms));
 
 	const atomById = new Map(atoms.map((a) => [a.id, a]));
 	stats.atomsClustered = new Set(clusters.flatMap((c) => c.atomIds)).size;

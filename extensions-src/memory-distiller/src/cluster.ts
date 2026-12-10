@@ -15,6 +15,14 @@
  * This module is pure: no filesystem, no clock — everything testable.
  */
 import type { Atom, ConceptCluster, Contradiction } from "./types.js";
+import {
+	extractJsonArrayCandidates,
+	isParseFailure,
+	looksLikeTagProse,
+	parseError,
+	stripBracketTagTokens,
+	tagProseDegradeMessage,
+} from "./llm-json.js";
 
 export const MAX_CLUSTER_INPUT = 80;
 export const MAX_CLUSTERS_PER_RUN = 12;
@@ -58,57 +66,14 @@ export interface RawClusterParse {
 	contradictions?: unknown;
 }
 
-/**
- * Parse + validate the model's cluster array. Every surviving cluster has a
- * bounded non-empty title, >=1 valid atom index, and contradictions whose
- * atom references resolve to real atoms (dropped otherwise, never guessed).
- */
-/**
- * Extract candidate JSON arrays from model output: full-width punctuation
- * normalized, bracket-balanced under string/escape awareness (never naively
- * first-[ to last-], which breaks when the model emits prose or a second
- * array after the JSON — "Unexpected non-whitespace character after JSON").
- */
-export function extractJsonArrayCandidates(text: string): string[] {
-	const normalized = text
-		.replace(/[\uFF0C\u3001]/g, ",")
-		.replace(/[\uFF1A]/g, ":")
-		.replace(/[\uFF1B]/g, ";")
-		.replace(/[\u201C\u201D]/g, '"')
-		.replace(/[\u2018\u2019]/g, "'");
-	const out: string[] = [];
-	let i = normalized.indexOf("[");
-	while (i !== -1) {
-		let depth = 0;
-		let inStr = false;
-		let esc = false;
-		for (let j = i; j < normalized.length; j++) {
-			const ch = normalized[j];
-			if (inStr) {
-				if (esc) esc = false;
-				else if (ch === "\\") esc = true;
-				else if (ch === '"') inStr = false;
-				continue;
-			}
-			if (ch === '"') inStr = true;
-			else if (ch === "[") depth++;
-			else if (ch === "]") {
-				depth--;
-				if (depth === 0) {
-					out.push(normalized.slice(i, j + 1));
-					break;
-				}
-			}
-		}
-		const next = normalized.indexOf("[", i + 1);
-		i = next;
-	}
-	return out;
-}
-
 export function parseLlmClusters(text: string, atoms: Atom[]): ConceptCluster[] {
-	const candidates = extractJsonArrayCandidates(text);
-	if (candidates.length === 0) throw new Error("no JSON array in model output");
+	// Layer 4 (2026-12-10): strip bracket-tag tokens/fences before extraction —
+	// the model echoed "[project:<name>]" (a coordinator-guard placeholder
+	// present verbatim in session data) ahead of prose, and the balanced scan
+	// still handed the tag token to JSON.parse, surfacing its raw SyntaxError.
+	const tagProse = looksLikeTagProse(text);
+	const candidates = extractJsonArrayCandidates(stripBracketTagTokens(text));
+	if (candidates.length === 0) throw parseError("no JSON array in model output", tagProse);
 	// Parse each balanced candidate; use the first that yields at least one
 	// valid cluster, else the last parseable one, else throw the first error.
 	let parsed: unknown;
@@ -130,7 +95,11 @@ export function parseLlmClusters(text: string, atoms: Atom[]): ConceptCluster[] 
 		if (fallback === undefined) fallback = clusters;
 	}
 	if (fallback !== undefined) return fallback;
-	if (!parsedAny) throw firstError instanceof Error ? firstError : new Error("model output is not a JSON array");
+	if (!parsedAny) {
+		throw firstError instanceof Error
+			? parseError(firstError.message, tagProse)
+			: parseError("model output is not a JSON array", tagProse);
+	}
 	return [];
 }
 

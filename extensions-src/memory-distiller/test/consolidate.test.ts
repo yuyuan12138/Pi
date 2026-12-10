@@ -25,7 +25,7 @@ import {
 	shouldIdleConsolidate,
 } from "../src/consolidate.js";
 import type { Atom, ConceptCluster } from "../src/types.js";
-import { fakeConsolidateStreamFactory } from "./llm-fixtures.js";
+import { fakeConsolidateStreamFactory, fakeSequentialConsolidateStreamFactory, GOOD_CONSOLIDATE_JSON, TAG_PROSE_CONSOLIDATE } from "./llm-fixtures.js";
 
 const envKeys = ["PI_MEMORY_KB_ROOT", "PI_DISTILLER_STATE"] as const;
 afterEach(() => {
@@ -257,7 +257,7 @@ describe("runConsolidation (rule path)", () => {
 			model: { id: "test" },
 			modelRegistry: registry,
 		});
-		expect(stats.llmUsed).toBe(false);
+		expect(stats.llmUsed).toBe(true); // the model WAS called; degrade only affects the clustering origin
 		expect(stats.degradedReason).toContain("llm-error");
 		expect(stats.clusters).toBeGreaterThan(0); // rule fallback still delivered
 	});
@@ -339,6 +339,64 @@ describe("defaultConsolidateStatePath (path-identity regression)", () => {
 		const p = defaultConsolidateStatePath();
 		expect(p.endsWith("consolidate-state.json")).toBe(true);
 		expect(p.includes("consolidate-state.json/")).toBe(false);
+	});
+});
+
+describe("parseLlmClusters (layer 4: bracket-tag robustness, 2026-12-10 regressions)", () => {
+	const atoms = [atom("alpha claim"), atom("beta claim"), atom("gamma claim")];
+	const ATOMS = [
+		atom("The distiller writes atoms only after dedup and credential screening pass."),
+		atom("Distiller watermarks track per-file byte offsets so each delta is read once."),
+		atom("We prefer dispatching bounded coding tasks to clean-context subagents."),
+		atom("Never store credentials in the knowledge base; screening runs before any write."),
+	];
+
+	it("strips a leading bracket-tag token and parses the following valid array (parse level, no retry needed)", () => {
+		const out = parseLlmClusters(`[project:<name>] ${GOOD_CONSOLIDATE_JSON}`, atoms);
+		expect(out).toHaveLength(2);
+		expect(out[0]!.atomIds).toEqual([atoms[0]!.id, atoms[1]!.id]);
+	});
+
+	it("flags tag-prose output with no JSON as a tagged parse failure", () => {
+		try {
+			parseLlmClusters(TAG_PROSE_CONSOLIDATE, atoms);
+			throw new Error("should have thrown");
+		} catch (e) {
+			expect((e as { parseFailure?: boolean }).parseFailure).toBe(true);
+			expect((e as { tagProse?: boolean }).tagProse).toBe(true);
+		}
+	});
+
+	it("runConsolidation: tag-prose output triggers exactly ONE strict retry, then succeeds", async () => {
+		const f = consolidateFixture(ATOMS);
+		const seq = fakeSequentialConsolidateStreamFactory([TAG_PROSE_CONSOLIDATE, GOOD_CONSOLIDATE_JSON]);
+		const stats = await runConsolidation(f.deps, {
+			dryRun: false,
+			trigger: "test",
+			model: { id: "test" },
+			modelRegistry: { hasConfiguredAuth: () => true, streamSimple: seq.factory as any },
+		});
+		expect(seq.callCount()).toBe(2); // exactly one strict retry
+		expect(seq.prompts[1]).toContain("输出必须是纯 JSON 数组");
+		expect(stats.llmUsed).toBe(true);
+		expect(stats.clusters).toBe(2);
+		expect(stats.degradedReason).toBeNull();
+	});
+
+	it("runConsolidation: retry also tag-prose → degradedReason self-describes the shape, rules deliver", async () => {
+		const f = consolidateFixture(ATOMS);
+		const stats = await runConsolidation(f.deps, {
+			dryRun: false,
+			trigger: "test",
+			model: { id: "test" },
+			modelRegistry: {
+				hasConfiguredAuth: () => true,
+				streamSimple: fakeConsolidateStreamFactory({ mode: "tag-prose" }),
+			},
+		});
+		expect(stats.llmUsed).toBe(true);
+		expect(stats.degradedReason).toContain("non-json output (tag-prose shape), retried once, still invalid");
+		expect(stats.clusters).toBeGreaterThan(0); // rule fallback still delivered
 	});
 });
 

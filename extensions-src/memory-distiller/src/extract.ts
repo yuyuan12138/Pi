@@ -16,55 +16,15 @@
 import { createHash } from "node:crypto";
 import type { AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { ATOM_KINDS, type AtomKind, type Candidate, type AtomDraft } from "./types.js";
-import { extractJsonArrayCandidates } from "./cluster.js";
-
-/**
- * Strict instruction appended to the retry call when the first attempt
- * produced no parseable JSON array (2026-12-09 incidents: the model echoed
- * dispatch-tag style bracket tokens like "[source: sa8]" followed by prose).
- */
-export const STRICT_JSON_RETRY_INSTRUCTION = "输出必须是纯 JSON 数组，不要任何散文或方括号标签";
-
-/**
- * Leading square-bracket tag token, e.g. "[source: sa8]", "[project: foo]",
- "[note: ...]" — bracket, tag word, colon, non-bracket chars, bracket.
- */
-const LEADING_BRACKET_TAG = /^\[[^\[\]{}]*:[^\[\]{}]*\]\s*/;
-
-/**
- * Layer 4 (2026-12-09): strip leading/trailing square-bracket tag tokens and
- * markdown fences from raw model output before JSON extraction. The model
- * sometimes mimics the dispatch-tag style of the session data it is shown.
- */
-export function stripBracketTagTokens(text: string): string {
-	let t = text.trim();
-	t = t.replace(/^```[a-zA-Z]*\r?\n?/, "").replace(/\r?\n?```\s*$/, "").trim();
-	while (LEADING_BRACKET_TAG.test(t)) t = t.replace(LEADING_BRACKET_TAG, "").trim();
-	// trailing tags: [word: ...] at the very end
-	let m = /\s*\[[^\[\]{}]*:[^\[\]{}]*\]$/.exec(t);
-	while (m) {
-		t = t.slice(0, m.index).trim();
-		m = /\s*\[[^\[\]{}]*:[^\[\]{}]*\]$/.exec(t);
-	}
-	return t;
-}
-
-/**
- * True when the output contains bracket-tag tokens ("[word: ...]") mimicking
- * the dispatch-tag style of the session data — the 2026-12-09 failure shape.
- * Only meaningful when no valid JSON array could be extracted.
- */
-export function looksLikeTagProse(text: string): boolean {
-	return /\[[^\[\]{}]*:[^\[\]{}]*\]/.test(text);
-}
-
-/** Parse-failure marker attached to errors from the JSON extraction stage. */
-function parseError(message: string, tagProse: boolean): Error & { tagProse?: boolean; parseFailure?: boolean } {
-	const err = new Error(message) as Error & { tagProse?: boolean; parseFailure?: boolean };
-	err.tagProse = tagProse;
-	err.parseFailure = true;
-	return err;
-}
+import {
+	STRICT_JSON_RETRY_INSTRUCTION,
+	extractJsonArrayCandidates,
+	isParseFailure,
+	looksLikeTagProse,
+	parseError,
+	stripBracketTagTokens,
+	tagProseDegradeMessage,
+} from "./llm-json.js";
 
 export type StreamSimpleFn = (
 	model: Model<any>,
@@ -143,7 +103,8 @@ export function buildBlocksText(candidates: Candidate[]): string {
  * drafts without provenance are dropped, never guessed.
  */
 export function parseLlmAtoms(text: string, candidates: Candidate[]): AtomDraft[] {
-	const tagProse = looksLikeTagProse(text);	const slices = extractJsonArrayCandidates(stripBracketTagTokens(text));
+	const tagProse = looksLikeTagProse(text);
+	const slices = extractJsonArrayCandidates(stripBracketTagTokens(text));
 	if (slices.length === 0) throw parseError("no JSON array in model output", tagProse);
 	let firstError: unknown;
 	let sawArray = false;
@@ -268,14 +229,13 @@ export async function llmExtractAtoms(
 		return await llmCallOnce(candidates, opts, false);
 	} catch (err) {
 		firstErr = err;
-		if (!(err as { parseFailure?: boolean })?.parseFailure) throw err;
+		if (!isParseFailure(err)) throw err;
 	}
 	try {
 		return await llmCallOnce(candidates, opts, true);
 	} catch (retryErr) {
-		const tagProse = (firstErr as { tagProse?: boolean })?.tagProse === true;
-		if (tagProse) {
-			throw parseError("non-json output (tag-prose shape), retried once, still invalid", true);
+		if ((firstErr as { tagProse?: boolean })?.tagProse === true) {
+			throw parseError(tagProseDegradeMessage(), true);
 		}
 		throw retryErr;
 	}

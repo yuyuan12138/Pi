@@ -38,15 +38,33 @@ export const GOOD_CONSOLIDATE_JSON = `[
 	{"title":"Storage backend","summary":"Conflicting claims about the storage backend exist.","atoms":[3,4],"contradictions":[{"atoms":[3,4],"subject":"storage backend","note":"conflicting claims on the same subject"}]}
 ]`;
 
-export function fakeConsolidateStreamFactory(opts?: { mode?: "good" | "garbage" | "error" }) {
+/** 2026-12-10 incident shape: the model echoed a coordinator-guard placeholder tag. */
+export const TAG_PROSE_CONSOLIDATE = "[project:<name>] coordinator-guard denial notes, no structured clusters follow.";
+
+export function fakeConsolidateStreamFactory(opts?: { mode?: "good" | "garbage" | "error" | "tag-prose" }) {
 	const mode = opts?.mode ?? "good";
 	return () => {
 		const stream = createAssistantMessageEventStream();
 		if (mode === "good") stream.end(message(GOOD_CONSOLIDATE_JSON));
 		else if (mode === "garbage") stream.end(message("I refuse to produce json"));
+		else if (mode === "tag-prose") stream.end(message(TAG_PROSE_CONSOLIDATE));
 		else stream.end(message(GOOD_CONSOLIDATE_JSON, "error"));
 		return stream;
 	};
+}
+
+/** Serves one response per call in sequence (last one repeats); records system prompts. */
+export function fakeSequentialConsolidateStreamFactory(texts: string[]) {
+	const prompts: string[] = [];
+	let calls = 0;
+	const factory = (_model: unknown, context: { systemPrompt?: string }) => {
+		prompts.push(context.systemPrompt ?? "");
+		const stream = createAssistantMessageEventStream();
+		stream.end(message(texts[Math.min(calls, texts.length - 1)]!));
+		calls++;
+		return stream;
+	};
+	return { factory, prompts, callCount: () => calls };
 }
 
 export const GOOD_PROFILE_MARKDOWN = `Here is the profile:\n\n# User profile\n- Language: deliverables in English unless asked otherwise\n- Style: concise chat messages, one question at a time\n- Workflow: dispatch work to subagents; the user decides acceptance`;
