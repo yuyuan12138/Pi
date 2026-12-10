@@ -16,6 +16,55 @@
 import { createHash } from "node:crypto";
 import type { AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { ATOM_KINDS, type AtomKind, type Candidate, type AtomDraft } from "./types.js";
+import { extractJsonArrayCandidates } from "./cluster.js";
+
+/**
+ * Strict instruction appended to the retry call when the first attempt
+ * produced no parseable JSON array (2026-12-09 incidents: the model echoed
+ * dispatch-tag style bracket tokens like "[source: sa8]" followed by prose).
+ */
+export const STRICT_JSON_RETRY_INSTRUCTION = "输出必须是纯 JSON 数组，不要任何散文或方括号标签";
+
+/**
+ * Leading square-bracket tag token, e.g. "[source: sa8]", "[project: foo]",
+ "[note: ...]" — bracket, tag word, colon, non-bracket chars, bracket.
+ */
+const LEADING_BRACKET_TAG = /^\[[^\[\]{}]*:[^\[\]{}]*\]\s*/;
+
+/**
+ * Layer 4 (2026-12-09): strip leading/trailing square-bracket tag tokens and
+ * markdown fences from raw model output before JSON extraction. The model
+ * sometimes mimics the dispatch-tag style of the session data it is shown.
+ */
+export function stripBracketTagTokens(text: string): string {
+	let t = text.trim();
+	t = t.replace(/^```[a-zA-Z]*\r?\n?/, "").replace(/\r?\n?```\s*$/, "").trim();
+	while (LEADING_BRACKET_TAG.test(t)) t = t.replace(LEADING_BRACKET_TAG, "").trim();
+	// trailing tags: [word: ...] at the very end
+	let m = /\s*\[[^\[\]{}]*:[^\[\]{}]*\]$/.exec(t);
+	while (m) {
+		t = t.slice(0, m.index).trim();
+		m = /\s*\[[^\[\]{}]*:[^\[\]{}]*\]$/.exec(t);
+	}
+	return t;
+}
+
+/**
+ * True when the output contains bracket-tag tokens ("[word: ...]") mimicking
+ * the dispatch-tag style of the session data — the 2026-12-09 failure shape.
+ * Only meaningful when no valid JSON array could be extracted.
+ */
+export function looksLikeTagProse(text: string): boolean {
+	return /\[[^\[\]{}]*:[^\[\]{}]*\]/.test(text);
+}
+
+/** Parse-failure marker attached to errors from the JSON extraction stage. */
+function parseError(message: string, tagProse: boolean): Error & { tagProse?: boolean; parseFailure?: boolean } {
+	const err = new Error(message) as Error & { tagProse?: boolean; parseFailure?: boolean };
+	err.tagProse = tagProse;
+	err.parseFailure = true;
+	return err;
+}
 
 export type StreamSimpleFn = (
 	model: Model<any>,
@@ -85,17 +134,41 @@ export function buildBlocksText(candidates: Candidate[]): string {
 }
 
 /**
- * Parse + validate the model's JSON array into drafts. Tolerates code fences
- * and leading prose (first "[" to last "]"). Every surviving draft has a
- * valid closed-set kind, a bounded non-empty claim, and resolvable
- * provenance; drafts without provenance are dropped, never guessed.
+ * Parse + validate the model's JSON array into drafts. Layer 4: bracket-tag
+ * tokens and fences are stripped first, then bracket-balanced multi-candidate
+ * extraction (never naive first-"["-to-last-"]", which on tag-prose output
+ * fed "[source: sa8 ...]" straight into JSON.parse and surfaced its raw
+ * SyntaxError as the degradedReason). Every surviving draft has a valid
+ * closed-set kind, a bounded non-empty claim, and resolvable provenance;
+ * drafts without provenance are dropped, never guessed.
  */
 export function parseLlmAtoms(text: string, candidates: Candidate[]): AtomDraft[] {
-	const start = text.indexOf("[");
-	const end = text.lastIndexOf("]");
-	if (start === -1 || end <= start) throw new Error("no JSON array in model output");
-	const parsed: unknown = JSON.parse(text.slice(start, end + 1));
-	if (!Array.isArray(parsed)) throw new Error("model output is not an array");
+	const tagProse = looksLikeTagProse(text);	const slices = extractJsonArrayCandidates(stripBracketTagTokens(text));
+	if (slices.length === 0) throw parseError("no JSON array in model output", tagProse);
+	let firstError: unknown;
+	let sawArray = false;
+	for (const slice of slices) {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(slice);
+		} catch (err) {
+			if (firstError === undefined) firstError = err;
+			continue;
+		}
+		if (!Array.isArray(parsed)) continue;
+		sawArray = true;
+		const drafts = validateAtomArray(parsed, candidates);
+		if (drafts.length > 0) return drafts;
+	}
+	if (!sawArray) {
+		throw firstError instanceof Error
+			? parseError(firstError.message, tagProse)
+			: parseError("model output is not an array", tagProse);
+	}
+	return [];
+}
+
+function validateAtomArray(parsed: unknown[], candidates: Candidate[]): AtomDraft[] {
 	const drafts: AtomDraft[] = [];
 	for (const item of parsed) {
 		if (!item || typeof item !== "object" || Array.isArray(item)) continue;
@@ -134,16 +207,19 @@ export function parseLlmAtoms(text: string, candidates: Candidate[]): AtomDraft[
  * timer; throws on transport errors, non-"stop" stop reasons, timeouts, and
  * unparseable output (caller degrades to rules).
  */
-export async function llmExtractAtoms(
+async function llmCallOnce(
 	candidates: Candidate[],
 	opts: { model: Model<any>; streamSimple: StreamSimpleFn; timeoutMs?: number },
+	strict: boolean,
 ): Promise<AtomDraft[]> {
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
 	const controller = new AbortController();
 	let raceTimer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const context: Context = {
-			systemPrompt: SYSTEM_PROMPT,
+			systemPrompt: strict
+				? `${SYSTEM_PROMPT}\n\n${STRICT_JSON_RETRY_INSTRUCTION}。`
+				: SYSTEM_PROMPT,
 			messages: [
 				{
 					role: "user",
@@ -173,6 +249,35 @@ export async function llmExtractAtoms(
 	} finally {
 		if (raceTimer) clearTimeout(raceTimer);
 		controller.abort(); // no-op once the request settled; prevents orphans on timeout
+	}
+}
+
+/**
+ * LLM extraction with layer-4 robustness: when the first call's output is
+ * unparseable (a JSON-extraction failure, not a transport error), retry ONCE
+ * with a strict appended instruction. If the retry also fails, throw — with a
+ * self-describing message when the output had the tag-prose shape — and the
+ * caller degrades to rules. Transport/stop/timeout errors are NOT retried.
+ */
+export async function llmExtractAtoms(
+	candidates: Candidate[],
+	opts: { model: Model<any>; streamSimple: StreamSimpleFn; timeoutMs?: number },
+): Promise<AtomDraft[]> {
+	let firstErr: unknown;
+	try {
+		return await llmCallOnce(candidates, opts, false);
+	} catch (err) {
+		firstErr = err;
+		if (!(err as { parseFailure?: boolean })?.parseFailure) throw err;
+	}
+	try {
+		return await llmCallOnce(candidates, opts, true);
+	} catch (retryErr) {
+		const tagProse = (firstErr as { tagProse?: boolean })?.tagProse === true;
+		if (tagProse) {
+			throw parseError("non-json output (tag-prose shape), retried once, still invalid", true);
+		}
+		throw retryErr;
 	}
 }
 

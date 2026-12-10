@@ -101,6 +101,72 @@ describe("llmExtractAtoms (provider-neutral call via injected streamSimple)", ()
 		).rejects.toThrow(/no JSON array/);
 	});
 
+	describe("layer 4: bracket-tag robustness (2026-12-09 regressions)", () => {
+		const TAG_PROSE = "[source: sa8] source: sa8 session compaction observation\n[project: piagents] no structured atoms available here.";
+
+		it("(b) bracket tag followed by a valid JSON array extracts WITHOUT retry", async () => {
+			let calls = 0;
+			const counting = () => {
+				calls++;
+				return fakeStream(`[source: sa8]\n${VALID_LLM_JSON}`)();
+			};
+			const drafts = await llmExtractAtoms(candidates, {
+				model: {} as any,
+				streamSimple: counting as any,
+			});
+			expect(drafts).toHaveLength(2);
+			expect(drafts[0]!.origin).toBe("llm");
+			expect(calls).toBe(1); // no retry needed
+		});
+
+		it("(a) tag-prose output with no JSON triggers exactly ONE strict retry, then succeeds", async () => {
+			const modes = [TAG_PROSE, VALID_LLM_JSON];
+			const prompts: string[] = [];
+			let calls = 0;
+			const twoPhase = (_model: unknown, context: { systemPrompt?: string }) => {
+				prompts.push(context.systemPrompt ?? "");
+				calls++;
+				return fakeStream(modes[Math.min(calls - 1, modes.length - 1)]!)();
+			};
+			const drafts = await llmExtractAtoms(candidates, {
+				model: {} as any,
+				streamSimple: twoPhase as any,
+			});
+			expect(drafts).toHaveLength(2);
+			expect(calls).toBe(2);
+			expect(prompts[1]).toContain("输出必须是纯 JSON 数组");
+		});
+
+		it("(c) retry also garbage → self-describing tag-prose diagnostic", async () => {
+			await expect(
+				llmExtractAtoms(candidates, {
+					model: {} as any,
+					streamSimple: fakeStream(TAG_PROSE) as any,
+				}),
+			).rejects.toThrow(/non-json output \(tag-prose shape\), retried once, still invalid/);
+		});
+
+		it("parseLlmAtoms strips tag tokens; plain prose failure stays untagged", () => {
+			// Raw parse error at the parser level, but flagged as tag-prose;
+			// llmExtractAtoms converts it to the self-describing diagnostic.
+			expect(() => parseLlmAtoms(TAG_PROSE, candidates)).toThrow(/Unexpected token/);
+			const err = (() => {
+				try {
+					parseLlmAtoms(TAG_PROSE, candidates);
+				} catch (e) {
+					return e as Error & { tagProse?: boolean };
+				}
+			})();
+			expect(err?.tagProse).toBe(true);
+			try {
+				parseLlmAtoms("plain prose, no brackets", candidates);
+				throw new Error("should have thrown");
+			} catch (e) {
+				expect((e as { tagProse?: boolean }).tagProse).toBe(false);
+			}
+		});
+	});
+
 	it("throws on error stopReason (degrade path)", async () => {
 		await expect(
 			llmExtractAtoms(candidates, {

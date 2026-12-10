@@ -151,7 +151,7 @@ describe("runDistillation write path (Theme B1 acceptance)", () => {
 			},
 		};
 		const stats = await runDistillation(deps, { dryRun: false, trigger: "idle-debounce" });
-		expect(stats.llmUsed).toBe(false);
+		expect(stats.llmUsed).toBe(true); // LLM was called; degrade only affects origin
 		expect(stats.degradedReason).toContain("llm-error");
 		expect(stats.written).toBeGreaterThan(0);
 		expect(readAtoms(f).every((a) => a.origin === "rule")).toBe(true);
@@ -160,7 +160,7 @@ describe("runDistillation write path (Theme B1 acceptance)", () => {
 	it("no model at all → rule-based with honest degradedReason=no-model", async () => {
 		const f = fixture();
 		const stats = await runDistillation(f.deps, { dryRun: false, trigger: "session_shutdown:quit" });
-		expect(stats.llmUsed).toBe(false);
+  expect(stats.llmUsed).toBe(false);
 		expect(stats.degradedReason).toBe("no-model");
 		expect(stats.written).toBeGreaterThan(0);
 	});
@@ -199,7 +199,7 @@ describe("runDistillation write path (Theme B1 acceptance)", () => {
 			},
 		};
 		const stats = await runDistillation(deps, { dryRun: false, trigger: "idle-debounce" });
-		expect(stats.llmUsed).toBe(false);
+		expect(stats.llmUsed).toBe(true); // LLM was called; degrade only affects origin
 		expect(stats.degradedReason).toContain("llm-error");
 		const st = new DistillerState(f.statePath);
 		st.load();
@@ -212,7 +212,7 @@ describe("runDistillation write path (Theme B1 acceptance)", () => {
 		expect(last!.trigger).toBe("idle-debounce");
 		expect(last!.scanned).toBe(stats.filesScanned);
 		expect(last!.written).toBe(stats.written);
-		expect(last!.llmUsed).toBe(false);
+		expect(last!.llmUsed).toBe(true); // LLM was called even though it degraded
 		expect(last!.degradedReason).toBe(stats.degradedReason);
 		expect(last!.atomsFile).toBe(stats.atomsFile);
 		expect(Number.isNaN(Date.parse(last!.at))).toBe(false); // ISO timestamp

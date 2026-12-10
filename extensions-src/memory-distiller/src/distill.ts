@@ -149,8 +149,10 @@ export async function runDistillation(
 			? (deps.shutdownLlmTimeoutMs ?? 12_000)
 			: (deps.idleLlmTimeoutMs ?? DEFAULT_LLM_TIMEOUT_MS);
 		try {
-			drafts = await llmExtractAtoms(scan.candidates, { model, streamSimple, timeoutMs });
+			// The LLM IS used even when its output later fails parsing — llmUsed
+			// records that a model call happened, so it stays true on degrade.
 			stats.llmUsed = true;
+			drafts = await llmExtractAtoms(scan.candidates, { model, streamSimple, timeoutMs });
 		} catch (err) {
 			stats.degradedReason = `llm-error: ${shortError(err instanceof Error ? err.message : String(err))}`;
 			log("LLM extraction failed; degrading to rule-based extraction:", err);
