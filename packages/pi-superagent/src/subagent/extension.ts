@@ -17,6 +17,22 @@ export const CHILD_GUIDE = `You are a background subagent working for a main age
 - You may delegate bounded sub-tasks with subagent_spawn when that helps (the per-agent spawn budget applies; a refusal error means stop spawning, not retry).
 - Finish with a concise final answer (what you did, key findings, file paths). That final message is the result the main agent receives.`;
 
+/**
+ * Worker system prompt assembly (provider prefix caching, audit 2026-12: 14.5k worker turns,
+ * 1.00B input tokens, cacheRead=0). The stable part must lead the request byte-identically
+ * across dispatches and carry NO per-dispatch dynamic content (timestamps, ids, worker names,
+ * worktree paths) — the first divergent token block caps everything the provider's prefix
+ * cache can reuse. The harness's own base system prompt is already stable-first and dynamic
+ * data (the task brief) arrives as the user message AFTER it, so the only thing this harness
+ * adds must stay a constant suffix: CHILD_GUIDE is a compile-time constant, never interpolated
+ * with dispatch data. Verified against logs: system-prompt sections are byte-identical across
+ * same-era dispatches (483 logged workers; only skills-list/tool-allowlist changes across eras
+ * and per-spawn tool allowlists produce distinct variants).
+ */
+export function buildWorkerSystemPrompt(base: string): string {
+  return base + "\n\n" + CHILD_GUIDE;
+}
+
 /** Inside a subagent process: report tool + reporting rules. */
 export function registerSubagentChild(pi: ExtensionAPI) {
   pi.registerTool({
@@ -31,7 +47,7 @@ export function registerSubagentChild(pi: ExtensionAPI) {
     }),
     async execute() { return text("Reported to main agent."); },
   });
-  pi.on("before_agent_start", async (event) => ({ systemPrompt: event.systemPrompt + "\n\n" + CHILD_GUIDE }));
+  pi.on("before_agent_start", async (event) => ({ systemPrompt: buildWorkerSystemPrompt(event.systemPrompt) }));
 }
 
 const fmt = (i: SubagentInfo) => {
