@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { SubagentManager, allocEventsDirName, dirToken, parseSpawnTagRequired, SPAWN_TAG_ENV } from "../src/subagent/manager.ts";
+import { SubagentManager, allocEventsDirName, dirToken, parseSpawnTagRequired, SPAWN_TAG_ENV, EMPTY_DELIVERABLE_RETRY } from "../src/subagent/manager.ts";
 import type { ChildLike, SpawnFn } from "../src/subagent/types.ts";
 
 /** Fake `pi --mode rpc`: scripted events per prompt. */
@@ -90,20 +90,20 @@ describe("subagent manager", () => {
   });
 
   it("waitFor resolves with the final result once the subagent finishes", async () => {
-    const { m } = await setup(happy("FINAL ANSWER"));
+    const { m } = await setup(happy("FINAL ANSWER, computed carefully"));
     const i = await m.spawn({ task: "[project:PiAgents] compute" });
     const fin = await m.waitFor(i.id);
     expect(fin.state).toBe("done");
-    expect(fin.result).toBe("FINAL ANSWER");
+    expect(fin.result).toBe("FINAL ANSWER, computed carefully");
   });
 
   it("waitFor resolves immediately for an already-finished subagent and for queued ones", async () => {
-    const { m } = await setup(happy("ok"), { maxConcurrent: 1 });
+    const { m } = await setup(happy("completed successfully"), { maxConcurrent: 1 });
     const a = await m.spawn({ task: "[project:PiAgents] a" });
     const b = await m.spawn({ task: "[project:PiAgents] b" });
     expect(b.state).toBe("queued");
     const doneA = await m.waitFor(a.id);
-    expect(doneA.result).toBe("ok");
+    expect(doneA.result).toBe("completed successfully");
     const doneB = await m.waitFor(b.id); // queued: resolves only after it runs and finishes
     expect(doneB.state).toBe("done");
     expect(await m.waitFor(a.id)).toBe(doneA); // terminal state: resolves at once
@@ -150,7 +150,7 @@ describe("subagent manager", () => {
   });
 
   it("respects the concurrency cap and drains the queue", async () => {
-    const { m, kids } = await setup(happy("ok"), { maxConcurrent: 2 });
+    const { m, kids } = await setup(happy("completed successfully"), { maxConcurrent: 2 });
     const a = await m.spawn({ task: "[project:PiAgents] a" }), b = await m.spawn({ task: "[project:PiAgents] b" }), c = await m.spawn({ task: "[project:PiAgents] c" });
     expect([a.state, b.state, c.state]).toEqual(["running", "running", "queued"]);
     expect(kids).toHaveLength(2);
@@ -189,7 +189,7 @@ describe("subagent manager", () => {
 
 describe("fanout / recursion / budget / lineage", () => {
   it("fanout=3 tracks three members and resolves a combined result with unique ids and lineage", async () => {
-    const { m, spawned } = await setup(happy("CANDIDATE OK"));
+    const { m, spawned } = await setup(happy("CANDIDATE OK, picked deliberately"));
     const first = await m.spawn({ task: "[project:PiAgents] try the fix", fanout: 3 });
     expect(m.list().map((i) => i.id).sort()).toEqual(["sa1-a", "sa1-b", "sa1-c"]);
     expect(first.id).toBe("sa1-a");
@@ -198,13 +198,13 @@ describe("fanout / recursion / budget / lineage", () => {
     expect(first.depth).toBe(1);
     const combined = await m.waitForAll("sa1");
     expect(combined.map((c) => c.id)).toEqual(["sa1-a", "sa1-b", "sa1-c"]);
-    expect(combined.every((c) => c.status === "done" && c.resultText === "CANDIDATE OK")).toBe(true);
+    expect(combined.every((c) => c.status === "done" && c.resultText === "CANDIDATE OK, picked deliberately")).toBe(true);
     expect(combined.every((c) => c.spawnedBy.length === 0 && c.depth === 1)).toBe(true);
     expect(spawned).toHaveLength(3); // one identical worker per member
   });
 
   it("no fanout keeps the exact single-spawn shape (no suffix, no fanout metadata)", async () => {
-    const { m } = await setup(happy("ok"));
+    const { m } = await setup(happy("completed successfully"));
     const i = await m.spawn({ task: "[project:PiAgents] plain" });
     expect(i.id).toBe("sa1");
     expect(i.fanout).toBeUndefined();
@@ -213,7 +213,7 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("background fanout: each member reports independently plus one combined report", async () => {
-    const { m, msgs } = await setup(happy("member result"));
+    const { m, msgs } = await setup(happy("member result, reported fully"));
     await m.spawn({ task: "[project:PiAgents] try", fanout: 2 });
     await wait(30);
     const combined = msgs.filter((x) => x.t.includes("[fanout sa1"));
@@ -232,7 +232,7 @@ describe("fanout / recursion / budget / lineage", () => {
       if (cmd === "git" && args[0] === "worktree" && args[1] === "add") worktreeAdds++;
       return { code: 0, stdout: "", stderr: "" };
     };
-    const { m } = await setup(happy("ok"), { exec });
+    const { m } = await setup(happy("completed successfully"), { exec });
     const first = await m.spawn({ task: "[project:PiAgents] t", fanout: 2, isolate: true });
     expect(worktreeAdds).toBe(2);
     expect(first.worktree).toBeTruthy();
@@ -242,7 +242,7 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("combined result surfaces a failed member instead of hiding it", async () => {
-    const { m, kids } = await setup(happy("ok"));
+    const { m, kids } = await setup(happy("completed successfully"));
     await m.spawn({ task: "[project:PiAgents] t", fanout: 2 });
     kids[0].emit("exit", 1); // first member crashes before settling
     const combined = await m.waitForAll("sa1");
@@ -252,7 +252,7 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("validates fanout and rejects session+fanout", async () => {
-    const { m } = await setup(happy("ok"));
+    const { m } = await setup(happy("completed successfully"));
     await expect(m.spawn({ task: "[project:PiAgents] t", fanout: 4 })).rejects.toThrow("fanout must be an integer between 1 and 3");
     await expect(m.spawn({ task: "[project:PiAgents] t", fanout: 0 })).rejects.toThrow("fanout must be an integer between 1 and 3");
     await expect(m.spawn({ task: "[project:PiAgents] t", fanout: 1.5 })).rejects.toThrow("fanout must be an integer between 1 and 3");
@@ -261,7 +261,7 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("waitForAll rejects unknown keys but resolves via a member id", async () => {
-    const { m } = await setup(happy("ok"));
+    const { m } = await setup(happy("completed successfully"));
     const i = await m.spawn({ task: "[project:PiAgents] t", fanout: 2 });
     await expect(m.waitForAll("nope")).rejects.toThrow("no fanout group");
     const combined = await m.waitForAll(i.id); // member id resolves its group
@@ -269,7 +269,7 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("spawns beyond the old depth cap: a depth-3 agent proceeds while budget remains", async () => {
-    const { m, envs } = await setup(happy("ok"), { spawnDepth: 3 });
+    const { m, envs } = await setup(happy("completed successfully"), { spawnDepth: 3 });
     const i = await m.spawn({ task: "[project:PiAgents] t" });
     expect(i.depth).toBe(4); // nesting is uncapped; depth is observability only
     expect(envs[0].PI_SPAWN_DEPTH).toBe("4");
@@ -279,17 +279,17 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("PI_SPAWN_DEPTH env: unset = root, deep or corrupt values still spawn (depth is never a refusal)", async () => {
-    const { m } = await setup(happy("ok"));
+    const { m } = await setup(happy("completed successfully"));
     await expect(m.spawn({ task: "[project:PiAgents] t" })).resolves.toMatchObject({ depth: 1 });
-    const { m: m3 } = await setup(happy("ok"), {}, { PI_SPAWN_DEPTH: "3" });
+    const { m: m3 } = await setup(happy("completed successfully"), {}, { PI_SPAWN_DEPTH: "3" });
     await expect(m3.spawn({ task: "[project:PiAgents] t" })).resolves.toMatchObject({ depth: 4 });
-    const { m: mg } = await setup(happy("ok"), {}, { PI_SPAWN_DEPTH: "garbage" });
+    const { m: mg } = await setup(happy("completed successfully"), {}, { PI_SPAWN_DEPTH: "garbage" });
     const g = await mg.spawn({ task: "[project:PiAgents] t" });
     expect(g.depth).toBeGreaterThan(1e15); // corrupt value stays visible in lineage, never gates spawning
   });
 
   it("a chain deeper than the old cap keeps spawning while budget lasts", async () => {
-    const { m, envs } = await setup(happy("ok"), {}, { PI_SUBAGENT_ID: "sa5-c", PI_SPAWN_DEPTH: "5", PI_SPAWN_CHAIN: "sa5,sa5-b" });
+    const { m, envs } = await setup(happy("completed successfully"), {}, { PI_SUBAGENT_ID: "sa5-c", PI_SPAWN_DEPTH: "5", PI_SPAWN_CHAIN: "sa5,sa5-b" });
     for (let i = 1; i <= 3; i++) {
       const g = await m.spawn({ task: `[project:PiAgents] level ${i}` }); // default budget 3: all three succeed
       expect(g.depth).toBe(6);
@@ -299,7 +299,7 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("budget exhaustion still refuses at deep depth (budget is the only bound, never depth)", async () => {
-    const { m } = await setup(happy("ok"), { spawnBudget: 1 }, { PI_SPAWN_DEPTH: "7" });
+    const { m } = await setup(happy("completed successfully"), { spawnBudget: 1 }, { PI_SPAWN_DEPTH: "7" });
     await m.spawn({ task: "[project:PiAgents] first" });
     let err: Error | undefined;
     try { await m.spawn({ task: "[project:PiAgents] second" }); } catch (e) { err = e as Error; }
@@ -309,7 +309,7 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("a nested manager stamps lineage and passes depth+1 env to grandchildren", async () => {
-    const { m, envs } = await setup(happy("ok"), {}, { PI_SUBAGENT_ID: "sa9-b", PI_SPAWN_DEPTH: "2", PI_SPAWN_CHAIN: "sa9" });
+    const { m, envs } = await setup(happy("completed successfully"), {}, { PI_SUBAGENT_ID: "sa9-b", PI_SPAWN_DEPTH: "2", PI_SPAWN_CHAIN: "sa9" });
     const g = await m.spawn({ task: "[project:PiAgents] grandchild task" });
     expect(g.id).toBe("sa9-b-sa1"); // ids stay unique across the spawn tree
     expect(g.spawnedBy).toEqual(["sa9", "sa9-b"]);
@@ -324,22 +324,22 @@ describe("fanout / recursion / budget / lineage", () => {
   });
 
   it("enforces the spawn budget: fanout counts as N, exhaustion errors loudly", async () => {
-    const { m } = await setup(happy("ok"));
+    const { m } = await setup(happy("completed successfully"));
     await m.spawn({ task: "[project:PiAgents] 1" });
     await m.spawn({ task: "[project:PiAgents] 2" });
     await m.spawn({ task: "[project:PiAgents] 3" });
     await expect(m.spawn({ task: "[project:PiAgents] 4" })).rejects.toThrow("budget exhausted");
     expect(m.list()).toHaveLength(3); // the refused spawn created nothing
-    const { m: m2 } = await setup(happy("ok"), { spawnBudget: 3 });
+    const { m: m2 } = await setup(happy("completed successfully"), { spawnBudget: 3 });
     await m2.spawn({ task: "[project:PiAgents] fan", fanout: 3 }); // one fanout consumes the whole budget
     await expect(m2.spawn({ task: "[project:PiAgents] more" })).rejects.toThrow("budget exhausted");
-    const { m: m3 } = await setup(happy("ok"), { spawnBudget: 2 });
+    const { m: m3 } = await setup(happy("completed successfully"), { spawnBudget: 2 });
     await expect(m3.spawn({ task: "[project:PiAgents] too big", fanout: 3 })).rejects.toThrow("budget exhausted");
     expect(m3.list()).toHaveLength(0);
   });
 
   it("PI_SPAWN_BUDGET env overrides the default budget of 3", async () => {
-    const { m } = await setup(happy("ok"), {}, { PI_SPAWN_BUDGET: "1" });
+    const { m } = await setup(happy("completed successfully"), {}, { PI_SPAWN_BUDGET: "1" });
     await m.spawn({ task: "[project:PiAgents] a" });
     await expect(m.spawn({ task: "[project:PiAgents] b" })).rejects.toThrow("budget exhausted");
   });
@@ -347,7 +347,7 @@ describe("fanout / recursion / budget / lineage", () => {
 
 describe("per-dispatch events directories (root fix for numeric id collisions)", () => {
   it("no-session dispatch gets a suffixed unique dir (sa1-k3f9 style) with the display id unchanged", async () => {
-    const { m, dir } = await setup(happy("ok"));
+    const { m, dir } = await setup(happy("completed successfully"));
     const i = await m.spawn({ task: "[project:PiAgents] t" });
     expect(i.id).toBe("sa1"); // numeric id stays the display id reported to the coordinator
     expect(dirname(i.logDir)).toBe(dir);
@@ -356,7 +356,7 @@ describe("per-dispatch events directories (root fix for numeric id collisions)",
   });
 
   it("a named session id becomes the events directory verbatim, display id unchanged", async () => {
-    const { m, dir } = await setup(happy("ok"));
+    const { m, dir } = await setup(happy("completed successfully"));
     const i = await m.spawn({ task: "[project:PiAgents] t", session: "arch-zh-x1" });
     expect(i.id).toBe("sa1");
     expect(i.logDir).toBe(join(dir, "arch-zh-x1"));
@@ -364,7 +364,7 @@ describe("per-dispatch events directories (root fix for numeric id collisions)",
   });
 
   it("does not reuse an existing dir with the same name: re-derives and leaves the old era untouched", async () => {
-    const { m, dir } = await setup(happy("ok"));
+    const { m, dir } = await setup(happy("completed successfully"));
     const oldDir = join(dir, "sa1"); // historical era dir from another conversation
     mkdirSync(oldDir, { recursive: true });
     writeFileSync(join(oldDir, "events.jsonl"), "OLD ERA\n");
@@ -378,13 +378,13 @@ describe("per-dispatch events directories (root fix for numeric id collisions)",
   });
 
   it("old bare-numeric era dirs stay readable and intact while new dispatches allocate alongside", async () => {
-    const { m, dir } = await setup(happy("ok"));
+    const { m, dir } = await setup(happy("completed successfully"));
     for (const name of ["sa1", "sa2", "sa27"]) {
       mkdirSync(join(dir, name), { recursive: true });
       writeFileSync(join(dir, name, "result.md"), `era ${name}\n`);
     }
     const i = await m.spawn({ task: "[project:PiAgents] t" });
-    const { m: m2 } = await setup(happy("ok"), { baseDir: dir }); // a second conversation-era manager over the same disk
+    const { m: m2 } = await setup(happy("completed successfully"), { baseDir: dir }); // a second conversation-era manager over the same disk
     const j = await m2.spawn({ task: "[project:PiAgents] t2" });
     for (const name of ["sa1", "sa2", "sa27"]) {
       expect(readFileSync(join(dir, name, "result.md"), "utf8")).toBe(`era ${name}\n`); // still readable, unmodified
@@ -396,7 +396,7 @@ describe("per-dispatch events directories (root fix for numeric id collisions)",
   });
 
   it("fanout members get unique suffixed dirs while keeping their display ids", async () => {
-    const { m } = await setup(happy("ok"));
+    const { m } = await setup(happy("completed successfully"));
     const first = await m.spawn({ task: "[project:PiAgents] t", fanout: 3 });
     expect(first.id).toBe("sa1-a");
     const list = m.list();
@@ -408,7 +408,7 @@ describe("per-dispatch events directories (root fix for numeric id collisions)",
   });
 
   it("spawns keep byte-identical worker args, env and lineage despite the dir rename", async () => {
-    const { m, spawned, envs } = await setup(happy("ok"), {}, { PI_SUBAGENT_ID: "sa9-b", PI_SPAWN_DEPTH: "2", PI_SPAWN_CHAIN: "sa9" });
+    const { m, spawned, envs } = await setup(happy("completed successfully"), {}, { PI_SUBAGENT_ID: "sa9-b", PI_SPAWN_DEPTH: "2", PI_SPAWN_CHAIN: "sa9" });
     const g = await m.spawn({ task: "[project:PiAgents] t" });
     expect(g.id).toBe("sa9-b-sa1");
     expect(basename(g.logDir)).toMatch(/^sa9-b-sa1-[a-z0-9]{4}$/); // dir unique, id prefix intact
@@ -446,7 +446,7 @@ describe("per-dispatch events directories (root fix for numeric id collisions)",
 
 describe("spawn-tag gate (project-space routing, PI_SPAWN_REQUIRE_PROJECT_TAG)", () => {
   it("default ON: a task without the [project:<name>] token throws the actionable reason before any spawn side effect", async () => {
-    const { m, spawned } = await setup(happy("ok"));
+    const { m, spawned } = await setup(happy("completed successfully"));
     let err: Error | undefined;
     try { await m.spawn({ task: "no tag here" }); } catch (e) { err = e as Error; }
     expect(err?.message).toContain("missing the required [project:<name>] token");
@@ -458,7 +458,7 @@ describe("spawn-tag gate (project-space routing, PI_SPAWN_REQUIRE_PROJECT_TAG)",
   });
 
   it("nested (depth-2) managers are gated identically: tagless grandchild task throws, tagged passes", async () => {
-    const { m, spawned, envs } = await setup(happy("ok"), {}, { PI_SUBAGENT_ID: "sa9-b", PI_SPAWN_DEPTH: "2", PI_SPAWN_CHAIN: "sa9" });
+    const { m, spawned, envs } = await setup(happy("completed successfully"), {}, { PI_SUBAGENT_ID: "sa9-b", PI_SPAWN_DEPTH: "2", PI_SPAWN_CHAIN: "sa9" });
     await expect(m.spawn({ task: "tagless grandchild task" })).rejects.toThrow("missing the required [project:<name>] token");
     expect(spawned).toHaveLength(0);
     const g = await m.spawn({ task: "[project:PiAgents] grandchild task" });
@@ -468,27 +468,27 @@ describe("spawn-tag gate (project-space routing, PI_SPAWN_REQUIRE_PROJECT_TAG)",
   });
 
   it("the token counts anywhere in the task text (prefix or inline)", async () => {
-    const { m, spawned } = await setup(happy("ok"));
+    const { m, spawned } = await setup(happy("completed successfully"));
     await m.spawn({ task: "[project:PiAgents] prefix form" });
     await m.spawn({ task: "please do it [project:PiAgents] inline form" });
     expect(spawned).toHaveLength(2);
   });
 
   it("kill switch PI_SPAWN_REQUIRE_PROJECT_TAG=0|false restores untagged spawning; any other value stays ON", async () => {
-    const { m } = await setup(happy("ok"), {}, { [SPAWN_TAG_ENV]: "0" });
+    const { m } = await setup(happy("completed successfully"), {}, { [SPAWN_TAG_ENV]: "0" });
     await expect(m.spawn({ task: "tagless legacy task" })).resolves.toMatchObject({ id: "sa1" });
-    const { m: mf } = await setup(happy("ok"), {}, { [SPAWN_TAG_ENV]: "false" });
+    const { m: mf } = await setup(happy("completed successfully"), {}, { [SPAWN_TAG_ENV]: "false" });
     await expect(mf.spawn({ task: "tagless legacy task" })).resolves.toMatchObject({ id: "sa1" });
-    const { m: m1 } = await setup(happy("ok"), {}, { [SPAWN_TAG_ENV]: "1" });
+    const { m: m1 } = await setup(happy("completed successfully"), {}, { [SPAWN_TAG_ENV]: "1" });
     await expect(m1.spawn({ task: "tagless legacy task" })).rejects.toThrow("missing the required [project:<name>] token");
-    const { m: mg } = await setup(happy("ok"), {}, { [SPAWN_TAG_ENV]: "garbage" });
+    const { m: mg } = await setup(happy("completed successfully"), {}, { [SPAWN_TAG_ENV]: "garbage" });
     await expect(mg.spawn({ task: "tagless legacy task" })).rejects.toThrow("missing the required [project:<name>] token");
   });
 
   it("options.requireProjectTag overrides env (manager-level pin)", async () => {
-    const { m } = await setup(happy("ok"), { requireProjectTag: false }, { [SPAWN_TAG_ENV]: "1" });
+    const { m } = await setup(happy("completed successfully"), { requireProjectTag: false }, { [SPAWN_TAG_ENV]: "1" });
     await expect(m.spawn({ task: "tagless via option" })).resolves.toMatchObject({ id: "sa1" });
-    const { m: m2 } = await setup(happy("ok"), { requireProjectTag: true }, { [SPAWN_TAG_ENV]: "0" });
+    const { m: m2 } = await setup(happy("completed successfully"), { requireProjectTag: true }, { [SPAWN_TAG_ENV]: "0" });
     await expect(m2.spawn({ task: "tagless via option" })).rejects.toThrow("missing the required [project:<name>] token");
   });
 
@@ -505,9 +505,111 @@ describe("spawn-tag gate (project-space routing, PI_SPAWN_REQUIRE_PROJECT_TAG)",
   });
 
   it("the gate runs before the budget check: a tagless task names the tag, a tagged one names the budget", async () => {
-    const { m } = await setup(happy("ok"), { spawnBudget: 1 });
+    const { m } = await setup(happy("completed successfully"), { spawnBudget: 1 });
     await m.spawn({ task: "[project:PiAgents] one" });
     await expect(m.spawn({ task: "tagless second" })).rejects.toThrow("missing the required [project:<name>] token");
     await expect(m.spawn({ task: "[project:PiAgents] second" })).rejects.toThrow("budget exhausted");
+  });
+
+  // --- Settlement gate (audit: 13.8% of dispatches settled done with an empty result.md) ---
+
+  it("settlement gate: empty final text -> one retry prompt, then failed with emptySettlement", async () => {
+    let prompts = 0;
+    const { m, msgs } = await setup((fp, c) => {
+      if (c.type === "prompt") {
+        prompts++;
+        setImmediate(() => {
+          fp.emitEv({ type: "response", id: c.id, command: "prompt", success: true, data: { disposition: "started" } });
+          fp.emitEv({ type: "agent_settled" });
+        });
+      }
+      if (c.type === "get_last_assistant_text") setImmediate(() => fp.emitEv({ type: "response", id: c.id, success: true, data: { text: "   " } }));
+    });
+    const i = await m.spawn({ task: "[project:PiAgents] ghost write" });
+    const fin = await m.waitFor(i.id);
+    // exactly ONE retry, bounded; then settled as failed (an existing state), never done
+    expect(prompts).toBe(2);
+    expect(fin.state).toBe("failed");
+    expect(fin.emptySettlement).toBe(true);
+    expect(fin.error).toContain("settlement gate");
+    const all = msgs.map((x) => x.t).join("\n");
+    expect(all).toContain("settlement gate");
+    expect(all).not.toMatch(/done/);
+  });
+
+  it("settlement gate: retry prompt carries the explicit rewrite instruction", async () => {
+    const prompts: string[] = [];
+    const { m } = await setup((fp, c) => {
+      if (c.type === "prompt") {
+        prompts.push(c.message);
+        setImmediate(() => {
+          fp.emitEv({ type: "response", id: c.id, command: "prompt", success: true, data: { disposition: "started" } });
+          fp.emitEv({ type: "agent_settled" });
+        });
+      }
+      if (c.type === "get_last_assistant_text") setImmediate(() => fp.emitEv({ type: "response", id: c.id, success: true, data: { text: "" } }));
+    });
+    const i = await m.spawn({ task: "[project:PiAgents] x" });
+    await m.waitFor(i.id);
+    expect(prompts[0]).toBe("[project:PiAgents] x");
+    expect(prompts[1]).toBe(EMPTY_DELIVERABLE_RETRY);
+  });
+
+  it("settlement gate: retry success path — second turn produces a deliverable, settles done", async () => {
+    let prompts = 0;
+    const { m } = await setup((fp, c) => {
+      if (c.type === "prompt") {
+        prompts++;
+        setImmediate(() => {
+          fp.emitEv({ type: "response", id: c.id, command: "prompt", success: true, data: { disposition: "started" } });
+          fp.emitEv({ type: "agent_settled" });
+        });
+      }
+      if (c.type === "get_last_assistant_text") setImmediate(() => fp.emitEv({ type: "response", id: c.id, success: true, data: { text: prompts === undefined || prompts < 2 ? "" : "DELIVERABLE AFTER RETRY: all done" } }));
+    });
+    const i = await m.spawn({ task: "[project:PiAgents] x" });
+    const fin = await m.waitFor(i.id);
+    expect(prompts).toBe(2);
+    expect(fin.state).toBe("done");
+    expect(fin.result).toBe("DELIVERABLE AFTER RETRY: all done");
+    expect(fin.emptySettlement).toBeUndefined();
+  });
+
+  it("settlement gate: whitespace-only result.md behaves like empty", async () => {
+    const { m, dir } = await setup((fp, c) => {
+      if (c.type === "prompt") setImmediate(() => {
+        fp.emitEv({ type: "response", id: c.id, command: "prompt", success: true, data: { disposition: "started" } });
+        fp.emitEv({ type: "agent_settled" });
+      });
+      if (c.type === "get_last_assistant_text") setImmediate(() => fp.emitEv({ type: "response", id: c.id, success: true, data: { text: "\n\t \n" } }));
+    });
+    const i = await m.spawn({ task: "[project:PiAgents] x" });
+    const fin = await m.waitFor(i.id);
+    expect(fin.state).toBe("failed");
+    expect(fin.emptySettlement).toBe(true);
+    expect(await readFile(join(fin.logDir, "result.md"), "utf8")).toContain("settlement gate");
+  });
+
+  it("settlement gate: short-but-real final text (< 20 chars) still counts as empty", async () => {
+    const { m } = await setup(happy("ok, fine"));
+    const i = await m.spawn({ task: "[project:PiAgents] x" });
+    const fin = await m.waitFor(i.id);
+    expect(fin.state).toBe("failed");
+    expect(fin.emptySettlement).toBe(true);
+  });
+
+  it("settlement gate: a failed prompt command (auto_retry_end success:false) can never settle done", async () => {
+    const { m } = await setup((fp, c) => {
+      if (c.type === "prompt") setImmediate(() => {
+        fp.emitEv({ type: "response", id: c.id, command: "prompt", success: false, data: { disposition: "error" } });
+        fp.emitEv({ type: "agent_settled", aborted: false });
+      });
+      if (c.type === "get_last_assistant_text") setImmediate(() => fp.emitEv({ type: "response", id: c.id, success: true, data: { text: "LOOKS DONE BUT PROMPT FAILED" } }));
+    });
+    const i = await m.spawn({ task: "[project:PiAgents] x" });
+    const fin = await m.waitFor(i.id);
+    expect(fin.state).toBe("failed");
+    expect(fin.error).toContain("success:false");
+    expect(fin.emptySettlement).toBeUndefined();
   });
 });

@@ -17,6 +17,10 @@ export const MAX_FANOUT = 3;
 /** Per-agent spawn budget when PI_SPAWN_BUDGET is unset (fanout of N counts as N). */
 export const DEFAULT_SPAWN_BUDGET = 3;
 const FANOUT_LETTERS = ["a", "b", "c"];
+/** Settlement gate: a "done" settlement needs at least this many non-whitespace chars of final text. */
+export const MIN_DELIVERABLE_CHARS = 20;
+/** Settlement gate: the explicit instruction used for the single bounded retry after an empty deliverable. */
+export const EMPTY_DELIVERABLE_RETRY = "Your final report was empty; write the deliverable summary now";
 
 /** Spawn depth of this process from PI_SPAWN_DEPTH; unset/empty = 0 (root). A corrupt value is kept as a huge number: depth is lineage/observability only and never gates spawning. */
 export function parseSpawnDepth(raw: string | undefined): number {
@@ -145,7 +149,7 @@ export function truncate(s: string, n: number): string {
   return s.slice(0, n) + `\n…[truncated ${s.length - n} chars]`;
 }
 
-interface Live { info: SubagentInfo; child?: ChildLike; buf: string; pending: Map<string, (d: any) => void>; seq: number; lastProgressAt: number; heldProgress?: Report; throttleTimer?: ReturnType<typeof setTimeout>; finished: boolean; waiters: ((i: SubagentInfo) => void)[] }
+interface Live { info: SubagentInfo; child?: ChildLike; buf: string; pending: Map<string, (d: any) => void>; seq: number; lastProgressAt: number; heldProgress?: Report; throttleTimer?: ReturnType<typeof setTimeout>; finished: boolean; waiters: ((i: SubagentInfo) => void)[]; /** True once the child's prompt command responded success:false (e.g. auto_retry_end exhausted) — such a settle must never become done. */ promptFailed?: boolean; /** Settlement gate: the one bounded retry after an empty deliverable was already spent. */ emptyRetryUsed?: boolean }
 
 export class SubagentManager {
   private subs = new Map<string, Live>();
@@ -388,7 +392,7 @@ export class SubagentManager {
 
   private handle(l: Live, ev: any) {
     if (ev.type !== "message_update") this.log(l, "events.jsonl", JSON.stringify(ev));
-    if (ev.type === "response" && ev.id && l.pending.has(ev.id)) { l.pending.get(ev.id)!(ev.data); l.pending.delete(ev.id); return; }
+    if (ev.type === "response" && ev.id && l.pending.has(ev.id)) { l.pending.get(ev.id)!(ev.data); l.pending.delete(ev.id); if (ev.command === "prompt" && ev.success === false) l.promptFailed = true; return; }
     if (ev.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(ev.method)) {
       l.child?.stdin?.write(JSON.stringify({ type: "extension_ui_response", id: ev.id, cancelled: true }) + "\n"); return;
     }
@@ -433,8 +437,27 @@ export class SubagentManager {
   private async onSettled(l: Live, aborted?: boolean) {
     if (l.finished) return;
     if (aborted && l.info.state === "stopped") return this.finish(l, "stopped");
+    // Settlement gate (audit: 13.8% of dispatches settled done with an empty result.md, and the
+    // harness reported aborted:false even after auto_retry_end success:false). Two refusals:
+    // (1) the child's prompt command failed (success:false — auto-retry exhausted); (2) the final
+    // assistant text is missing / whitespace-only (< MIN_DELIVERABLE_CHARS trimmed). An empty
+    // deliverable gets exactly ONE explicit retry turn (bounded, no loops); if that also comes
+    // back empty the subagent settles as FAILED (an existing SubagentState — no new state) with
+    // info.emptySettlement = true so the coordinator/UI can distinguish the cause.
+    if (l.promptFailed) return this.finish(l, "failed", undefined, "settlement gate: pi settled with success:false (auto-retry exhausted or prompt failed)");
     const data = await Promise.race([this.send(l, { type: "get_last_assistant_text" }), new Promise((r) => setTimeout(() => r(null), 10_000))]);
     const text = (data as any)?.text ?? "";
+    if ((text ?? "").trim().length < MIN_DELIVERABLE_CHARS) {
+      if (!l.emptyRetryUsed) {
+        l.emptyRetryUsed = true;
+        l.info.state = "running";
+        this.log(l, "transcript.log", `[settlement-gate] empty final deliverable (${text.trim().length} chars); retrying once: ${EMPTY_DELIVERABLE_RETRY}`);
+        this.send(l, { type: "prompt", message: EMPTY_DELIVERABLE_RETRY });
+        return; // wait for the next agent_settled
+      }
+      l.info.emptySettlement = true;
+      return this.finish(l, "failed", undefined, `settlement gate: final deliverable was empty (trimmed length ${text.trim().length} < ${MIN_DELIVERABLE_CHARS}) even after one retry`);
+    }
     this.finish(l, "done", text);
   }
 
@@ -481,6 +504,7 @@ export class SubagentManager {
       status: info.state,
       resultText: info.result ? truncate(info.result, 600) : undefined,
       error: info.error ? truncate(info.error, 300) : undefined,
+      emptySettlement: info.emptySettlement || undefined,
       worktree: info.worktree,
       spawnedBy: [...info.spawnedBy],
       depth: info.depth,

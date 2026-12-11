@@ -42,6 +42,8 @@ export interface SubagentInfo {
   reports: Report[];
   result?: string;
   error?: string;
+  /** Settlement-gate marker: true when a done settlement was refused because the final deliverable (result.md) was missing/whitespace-only and the single retry also produced nothing — the subagent settled as failed for that reason. Machine-readable for coordinator/UI. */
+  emptySettlement?: boolean;
   logDir: string;
   startedAt?: string;
   endedAt?: string;
@@ -61,6 +63,8 @@ export interface FanoutMemberResult {
   /** Final assistant text of a done member. */
   resultText?: string;
   error?: string;
+  /** Settlement-gate marker (mirrors SubagentInfo.emptySettlement): failed because the final deliverable was empty even after the one retry. */
+  emptySettlement?: boolean;
   worktree?: string;
   /** Lineage: chain of ancestor agent ids (root-first); [] = spawned by the root session. */
   spawnedBy: string[];
