@@ -15,7 +15,7 @@ export const CHILD_GUIDE = `You are a background subagent working for a main age
 - Call ${REPORT_TOOL} at milestones only: status "progress" after a meaningful step (not every tool call), "blocked" with a concrete question when you cannot continue without a decision, "ready" when the task is done, "failed" or "dropped" if it cannot or need not be done. Keep summaries to 1-3 sentences.
 - Never ask the user questions directly; nobody is watching your session.
 - You may delegate bounded sub-tasks with subagent_spawn when that helps (the per-agent spawn budget applies; a refusal error means stop spawning, not retry).
-- Finish with a concise final answer (what you did, key findings, file paths). That final message is the result the main agent receives.`;
+- Finish with a concise final answer (what you did, key findings, file paths). That final message is the result the main agent receives. If the task produced a transferable, verified-result-backed lesson, also send one ${REPORT_TOOL} {status:"ready", lesson:"…"} (≤300 chars) — or end your final message with a line starting 'LESSON:'; either is harvested, neither blocks the report.`;
 
 /**
  * Worker system prompt assembly (provider prefix caching, audit 2026-12: 14.5k worker turns,
@@ -44,6 +44,7 @@ export function registerSubagentChild(pi: ExtensionAPI) {
       status: StringEnum(["progress", "blocked", "ready", "failed", "dropped"] as const),
       summary: Type.String({ description: "1-3 sentences" }),
       question: Type.Optional(Type.String({ description: "For blocked: one concrete question for the main agent/user" })),
+      lesson: Type.Optional(Type.String({ description: "≤300-char transferable, verified-result-backed lesson from this task (omit if none); harvested into the role's dispatch ledger" })),
     }),
     async execute() { return text("Reported to main agent."); },
   });
@@ -52,7 +53,7 @@ export function registerSubagentChild(pi: ExtensionAPI) {
 
 const fmt = (i: SubagentInfo) => {
   const last = i.reports.at(-1);
-  return `${i.id} [${i.state}] ${i.label}${i.model ? ` (${i.model}${i.modelSource ? ` via ${i.modelSource}` : ""})` : ""} · tools:${i.toolCalls}${last ? ` · last report ${last.status}: ${last.summary}` : ""}${i.worktree ? ` · worktree ${i.worktree}` : ""}${i.session ? ` · session ${i.session}` : ""} · depth ${i.depth}${i.spawnedBy.length ? ` · spawned_by ${i.spawnedBy.join(" > ")}` : ""}`;
+  return `${i.id}${i.instanceId ? ` (${i.instanceId})` : ""} [${i.state}] ${i.label}${i.model ? ` (${i.model}${i.modelSource ? ` via ${i.modelSource}` : ""})` : ""} · tools:${i.toolCalls}${last ? ` · last report ${last.status}: ${last.summary}` : ""}${i.worktree ? ` · worktree ${i.worktree}` : ""}${i.session ? ` · session ${i.session}` : ""} · depth ${i.depth}${i.spawnedBy.length ? ` · spawned_by ${i.spawnedBy.join(" > ")}` : ""}`;
 };
 
 /** In the user's interactive session: spawn/steer/stop/read background subagents. */
