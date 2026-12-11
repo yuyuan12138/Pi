@@ -30,9 +30,13 @@ describe("subagent recursion (real pi, depth-2 chain)", () => {
     // Hermetic: this host session runs inside a subagent itself; leaked spawn-tree env
     // (PI_SUBAGENT_ID/PI_SPAWN_DEPTH/…, PI_SPAWN_REQUIRE_PROJECT_TAG) would re-root the whole
     // chain or flip the spawn-tag gate. Restore afterwards.
-    const heredity = ["PI_SUBAGENT_ID", "PI_SPAWN_DEPTH", "PI_SPAWN_CHAIN", "PI_SPAWN_BUDGET", "PI_SPAWN_REQUIRE_PROJECT_TAG"] as const;
+    const heredity = ["PI_SUBAGENT_ID", "PI_SPAWN_DEPTH", "PI_SPAWN_CHAIN", "PI_SPAWN_BUDGET", "PI_SPAWN_REQUIRE_PROJECT_TAG", "PI_AGENTS_HOME"] as const;
     const savedEnv = heredity.map((k) => [k, process.env[k]] as const);
     for (const k of heredity) delete process.env[k];
+    // Ledger hermeticity (stray-ledger incident): without PI_AGENTS_HOME the record trees resolve
+    // to the repo root via the .git walk, and real child dispatches would append to the REAL
+    // instructions/agents/coder/records/dispatch-log.jsonl. Pin them to the test's tmp dir.
+    process.env.PI_AGENTS_HOME = join(dir, "agents-home");
     const m = new SubagentManager({
       spawn: ((cmd, args, o) => spawn(cmd, args, { cwd: o.cwd, env: o.env, stdio: ["pipe", "pipe", "pipe"] })) as SpawnFn,
       extensionPath: EXTENSION_PATH,

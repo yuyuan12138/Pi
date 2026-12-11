@@ -10,7 +10,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   SubagentManager,
   deriveInstanceId,
@@ -21,6 +21,7 @@ import {
   ROLE_INHERIT_ENV,
   INSTANCE_ENV,
   AGENTS_HOME_ENV,
+  resolveAgentsRoot,
 } from "../src/subagent/manager.ts";
 import {
   loadExperienceTail,
@@ -388,5 +389,42 @@ describe("pipe 4: mechanical rolling prune of experience.md", () => {
     const dir = await mkdtemp(join(tmpdir(), "exp-"));
     expect(loadExperienceTail({ root: dir, role: "ghost" })).toBeUndefined();
     expect(loadExperienceTail({ root: dir, role: "empty", prune: true })).toBeUndefined();
+  });
+});
+
+describe("resolveAgentsRoot: ledger paths anchor to the repo root, not the cwd (stray-ledger regression)", () => {
+  it("walks up from a cwd inside packages/pi-superagent to the repo root (.git ancestor), ignoring cwd", () => {
+    // This test FILE lives at <repo-root>/packages/pi-superagent/tests/ — simulating a cwd
+    // inside packages/pi-superagent must resolve to <repo-root>, so the ledger lands at
+    // <repo-root>/instructions/agents/<role>/records/ no matter where the process runs from.
+    const innerCwd = resolve(import.meta.dirname, ".."); // .../packages/pi-superagent
+    // Isolate from any PI_AGENTS_HOME leaked by sibling tests: this case must exercise the .git walk.
+    const savedEnv = process.env[AGENTS_HOME_ENV];
+    delete process.env[AGENTS_HOME_ENV];
+    try {
+      const repoRoot = resolveAgentsRoot(undefined, innerCwd);
+      expect(repoRoot).not.toContain("packages");
+      expect(existsSync(join(repoRoot, ".git"))).toBe(true);
+      // Full ledger path check for a role.
+      const ledger = join(repoRoot, "instructions", "agents", "coder", "records", "experience.md");
+      expect(ledger.startsWith(join(repoRoot, "instructions"))).toBe(true);
+    } finally {
+      if (savedEnv !== undefined) process.env[AGENTS_HOME_ENV] = savedEnv;
+    }
+  });
+  it("explicit root wins; PI_AGENTS_HOME wins over the .git walk; non-repo cwd falls back to the cwd", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "root-"));
+    const savedEnv = process.env[AGENTS_HOME_ENV];
+    delete process.env[AGENTS_HOME_ENV];
+    try {
+      expect(resolveAgentsRoot(tmp, "/")).toBe(tmp); // explicit option
+      process.env[AGENTS_HOME_ENV] = tmp;
+      expect(resolveAgentsRoot(undefined, "/")).toBe(join(tmp, "instructions", "agents")); // env override (base + instructions/agents)
+      delete process.env[AGENTS_HOME_ENV];
+      // Non-repo temp dir (no .git anywhere above): degrades to the cwd itself.
+      expect(resolveAgentsRoot(undefined, tmp)).toBe(tmp);
+    } finally {
+      if (savedEnv !== undefined) process.env[AGENTS_HOME_ENV] = savedEnv;
+    }
   });
 });

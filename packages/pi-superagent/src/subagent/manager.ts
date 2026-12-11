@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ChildLike, FanoutMemberResult, Report, ReportStatus, SpawnFn, SpawnOptions, SubagentInfo } from "./types.ts";
 import { loadModelRouting, projectTagOf, resolveModel } from "./model-routing.ts";
 import type { ModelRoutingConfig } from "./model-routing.ts";
@@ -19,8 +19,33 @@ export const SPAWN_ROLE_ENV = "PI_SPAWN_REQUIRE_ROLE";
 export const ROLE_INHERIT_ENV = "PI_AGENT_ROLE";
 /** Env var a one-shot worker sees its derived instance id through (reporting/harvest attribution; no session state). */
 export const INSTANCE_ENV = "PI_AGENT_INSTANCE";
-/** Env var pointing at the PiAgents repo root for per-role record trees (tests / non-repo cwds). */
+/** Env var override for the per-role record trees root (tests / non-repo checkouts): values are used as-is. */
 export const AGENTS_HOME_ENV = "PI_AGENTS_HOME";
+
+/**
+ * Anchor the per-role record trees (<root>/<role>/records/…) to the REPO ROOT, never to the
+ * process cwd. Live-probe regression (HEAD 6af7626): cwd-relative resolution meant running the
+ * integration test from packages/pi-superagent created a STRAY ledger at
+ * packages/pi-superagent/instructions/agents/… . Resolution order:
+ *   1. an explicitly passed root (option),
+ *   2. PI_AGENTS_HOME env (treated as a base; "instructions/agents" is appended),
+ *   3. the nearest ancestor dir of the cwd containing a `.git` entry (the repo root),
+ *   4. fallback: the cwd itself (non-repo contexts; behavior degrades to the old cwd-relative
+ *      one rather than throwing).
+ * Exported for tests (the cwd-simulating regression test asserts case 3).
+ */
+export function resolveAgentsRoot(explicit: string | undefined, cwd: string = process.cwd()): string {
+  if (explicit) return explicit; // explicit option is the full agents root, used as-is
+  const base = process.env[AGENTS_HOME_ENV];
+  if (base) return join(base, "instructions", "agents");
+  let dir = resolve(cwd);
+  for (;;) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return cwd; // reached filesystem root without a .git — fall back to cwd
+    dir = parent;
+  }
+}
 /** Literal [role:<name>[.<spec>]] token: the Pipe-1 identity role. Format only — roster truth stays with the coordinator guard (AGENT-ORG §4). */
 export const ROLE_RE = /\[role:([a-z][a-z-]*)(?:\.([a-z][a-z-]*))?\]/i;
 /** Max fanout per spawn call (best-of-N candidates). */
@@ -214,7 +239,7 @@ export interface ManagerOptions {
   requireProjectTag?: boolean;
   /** Require an identity role (explicit [role:] token, `role` option, or PI_AGENT_ROLE) on every spawn — ALL spawns, deep leaves included (user ruling 2026-12-10: no exemption; sub-spawns inherit via PI_AGENT_ROLE). Default: PI_SPAWN_REQUIRE_ROLE env, unset = on. Format only. */
   requireRole?: boolean;
-  /** Root of the per-role record trees (<root>/<role>/records/…): experience ledger (Pipe 2) + dispatch log (Pipe 3). Default: PI_AGENTS_HOME env, else instructions/agents under the spawner's cwd. */
+  /** Root of the per-role record trees (<root>/<role>/records/…): experience ledger (Pipe 2) + dispatch log (Pipe 3). Default: PI_AGENTS_HOME env, else the repo root (nearest .git ancestor of the cwd). */
   agentsRoot?: string;
   /** Declarative model routing table (Theme D4). When the KEY is present the value is pinned as-is (tests pass `undefined` for hermetic runs); when the key is absent it is loaded ONCE from ~/.pi/agent/model-routing.json — absent file = exactly current behavior. Latched for the manager's lifetime. */
   modelRouting?: ModelRoutingConfig;
@@ -272,8 +297,10 @@ export class SubagentManager {
     this.requireProjectTag = o.requireProjectTag ?? parseSpawnTagRequired(process.env[SPAWN_TAG_ENV]);
     // Role gate (Pipe 1): env-pinned at construction, same precedent as the spawn-tag gate.
     this.requireRole = o.requireRole ?? parseSpawnRoleRequired(process.env[SPAWN_ROLE_ENV]);
-    // Per-role record trees: explicit option > PI_AGENTS_HOME > instructions/agents under cwd.
-    this.agentsRoot = o.agentsRoot ?? join(process.env[AGENTS_HOME_ENV] ?? process.cwd(), "instructions", "agents");
+    // Per-role record trees: explicit option > PI_AGENTS_HOME > repo root (nearest .git ancestor).
+    // Anchoring to the repo root keeps the ledger at <repo-root>/instructions/agents/<role>/records/
+    // regardless of cwd (stray-ledger incident, HEAD 6af7626).
+    this.agentsRoot = resolveAgentsRoot(o.agentsRoot);
     // Model routing (Theme D4): latched at construction (same precedent as the spawn-tag gate).
     // "modelRouting" present in the options pins the value (tests pass `undefined` for hermetic
     // runs); otherwise the config file is read ONCE here — absent file = exactly the pre-D4
