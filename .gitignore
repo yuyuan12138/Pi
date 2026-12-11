@@ -26,3 +26,4 @@
 /harness2/report-*
 **/__pycache__/
 *.pyc
+packages/pi-superagent/node_modules

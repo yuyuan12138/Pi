@@ -159,9 +159,13 @@ async function setup(opts: { modelRouting?: ModelRoutingConfig } = {}, env: Reco
   const dir = mkdtempSync(join(tmpdir(), "mrt-"));
   const spawned: string[][] = [];
   const spawn: SpawnFn = (cmd, args) => { spawned.push([cmd, ...args]); return new FakePi() as unknown as ChildLike; };
-  const saved = ["PI_SUBAGENT_MODEL", "PI_SPAWN_BUDGET", "PI_SPAWN_REQUIRE_PROJECT_TAG", "PI_SUBAGENT_ID"] as const;
+  const saved = ["PI_SUBAGENT_MODEL", "PI_SPAWN_BUDGET", "PI_SPAWN_REQUIRE_PROJECT_TAG", "PI_SPAWN_REQUIRE_ROLE", "PI_SUBAGENT_ID", "PI_AGENT_ROLE", "PI_AGENT_INSTANCE", "PI_AGENTS_HOME"] as const;
   const old = saved.map((k) => [k, process.env[k]] as const);
   for (const k of saved) delete process.env[k];
+  // Role gate default ON: these tests exercise model routing, not the gate — supply a parent
+  // role (the normal fallback-derive path) so spawns pass the gate.
+  process.env.PI_AGENT_ROLE = "coder";
+  process.env.PI_AGENTS_HOME = join(dir, "no-such-agents");
   for (const [k, v] of Object.entries(env)) process.env[k] = v;
   const m = new SubagentManager(
     { spawn, extensionPath: "/ext/index.ts", baseDir: dir, modelRouting: opts.modelRouting },
@@ -197,7 +201,7 @@ describe("manager model resolution (Theme D4 wiring)", () => {
       expect(i.model).toBe("route/by-project");
       expect(i.modelSource).toBe("route:project");
       const log = JSON.parse(readFileSync(join(i.logDir, "routing.log"), "utf8"));
-      expect(log).toMatchObject({ subagent: i.id, requested: null, project: "PiAgents", role: null, resolved: "route/by-project", source: "route:project" });
+      expect(log).toMatchObject({ subagent: i.id, requested: null, project: "PiAgents", role: "coder", roleSource: "env", instance: "role-coder@PiAgents", resolved: "route/by-project", source: "route:project" });
       expect(existsSync(join(dir, "routing.log"))).toBe(false); // log lives in the subagent's own events dir
     } finally { cleanup(); }
   });
@@ -220,7 +224,7 @@ describe("manager model resolution (Theme D4 wiring)", () => {
       const i = await m.spawn({ task: "[project:unlisted] t", role: "coder" });
       expect(modelArg(spawned[0])).toBe("route/by-role");
       expect(i.modelSource).toBe("route:role");
-      const j = await m.spawn({ task: "[project:other] t" });
+      const j = await m.spawn({ task: "[project:other] t [role:scout]" }); // role "scout" misses the table: selectors unmatched → table default
       expect(modelArg(spawned[1])).toBe("route/table-default");
       expect(j.modelSource).toBe("route:default");
     } finally { cleanup(); }

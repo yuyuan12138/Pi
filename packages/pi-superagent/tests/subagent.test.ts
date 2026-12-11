@@ -32,7 +32,7 @@ const happy = (final: string) => (fp: FakePi, c: any) => {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Spawn-tree env vars that would otherwise leak from the host session into test managers. */
-const HEREDITY = ["PI_SUBAGENT_ID", "PI_SPAWN_DEPTH", "PI_SPAWN_CHAIN", "PI_SPAWN_BUDGET", "PI_SPAWN_REQUIRE_PROJECT_TAG", "PI_SUBAGENT_MODEL"] as const;
+const HEREDITY = ["PI_SUBAGENT_ID", "PI_SPAWN_DEPTH", "PI_SPAWN_CHAIN", "PI_SPAWN_BUDGET", "PI_SPAWN_REQUIRE_PROJECT_TAG", "PI_SPAWN_REQUIRE_ROLE", "PI_SUBAGENT_MODEL", "PI_AGENT_ROLE", "PI_AGENT_INSTANCE", "PI_AGENTS_HOME"] as const;
 
 async function setup(script: (fp: FakePi, c: any) => void, extra: Partial<ConstructorParameters<typeof SubagentManager>[0]> = {}, env: Partial<Record<(typeof HEREDITY)[number], string>> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "sub-"));
@@ -41,6 +41,12 @@ async function setup(script: (fp: FakePi, c: any) => void, extra: Partial<Constr
   const msgs: { t: string; wake: boolean }[] = [];
   // Hermetic: the manager reads its position in the spawn tree from env at construction time,
   // so neutralize the host's vars and apply only what the test asked for.
+  // Role gate default ON: tests that don't exercise the gate spawn with an inherited parent
+  // role (the normal supply path); pass PI_AGENT_ROLE: undefined explicitly to test the deny.
+  // Defaults are applied BEFORE the hermetic snapshot so the finally restores/deletes them
+  // symmetrically (no leakage into later tests).
+  if (!("PI_AGENT_ROLE" in env)) process.env.PI_AGENT_ROLE = "coder";
+  if (!("PI_AGENTS_HOME" in env)) process.env.PI_AGENTS_HOME = join(dir, "no-such-agents");
   const saved = HEREDITY.map((k) => [k, process.env[k]] as const);
   for (const k of HEREDITY) delete process.env[k];
   try {

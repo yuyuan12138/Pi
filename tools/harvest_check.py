@@ -36,9 +36,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import restart_handoff as rh  # noqa: E402
 
 EXPERIENCE_GLOB = "instructions/agents/*/records/experience.md"
+DISPATCH_LOG_GLOB = "instructions/agents/*/records/dispatch-log.jsonl"
 RECORD_GLOB_PATTERNS = ("work/**/RECORD*.md", "work/**/RECORD*.mdx")
 DEFAULT_MIN_RESULT_CHARS = 1000
 DEFAULT_DAYS = 1
+# Design §Pipe 3: a done dispatch whose raw harvest line was written but whose role's
+# experience.md gained nothing within this window is flagged as UNCURATED (visible pressure,
+# not a hard block — curation is human-gated).
+DEFAULT_CURATE_WINDOW_HOURS = 48
 
 
 def first_user_brief(events_path: Path, max_bytes: int = 262_144) -> str:
@@ -164,9 +169,62 @@ failure (not a repo, git missing) yields an empty map; mtime evidence still appl
     return latest
 
 
+def load_dispatch_lines(root: Path) -> dict[str, list[dict]]:
+    """Raw harvest ledger (Pipe 3): dispatch id -> its JSONL line(s), across all roles.
+
+    The manager writes one line per terminal settle, so a done subagent with a line here
+    is PRECISE evidence the dispatch was booked into the evolution loop — no brief/role
+    heuristics needed. Fail-open: missing/garbled files yield no entries.
+    """
+    by_dispatch: dict[str, list[dict]] = {}
+    for path in root.glob(DISPATCH_LOG_GLOB):
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                dispatch = rec.get("dispatch")
+                if dispatch:
+                    by_dispatch.setdefault(str(dispatch), []).append(rec)
+        except OSError:
+            continue
+    return by_dispatch
+
+
+def raw_lines_for(by_dispatch: dict[str, list[dict]], subagent_id: str) -> list[dict]:
+    """Raw harvest lines for one subagent. The ledger keys on the manager's display id
+    (e.g. "sa27"); the events directory adds a uniqueness token ("sa27-k3f9"), so match
+    on exact id or the tokened form (id + "-" prefix; the 4-char token never collides
+    with another display id because display ids don't end where a token would start... and
+    "sa11-…" does not start with "sa1-" — the separator guards the prefix)."""
+    hits = list(by_dispatch.get(subagent_id, []))
+    for key, lines in by_dispatch.items():
+        if key != subagent_id and subagent_id.startswith(key + "-"):
+            hits.extend(lines)
+    return hits
+
+
+def curated_after(root: Path, role: str | None, since_date: str | None) -> bool:
+    """True when the role's experience.md has an entry dated at/after the dispatch date
+    (string compare — ISO dates sort lexicographically). Fail-open when the role is
+    unknown or the file is missing."""
+    if not role or not since_date:
+        return False
+    path = root / "instructions" / "agents" / role / "records" / "experience.md"
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(line[:10] >= since_date for line in content.splitlines() if len(line) >= 10 and line[:4].isdigit())
+
+
 def check(root: Path, days: int = DEFAULT_DAYS, min_result_chars: int = DEFAULT_MIN_RESULT_CHARS,
           subagents_dir: Path | None = None, work_dir: Path | None = None,
-          now: float | None = None) -> dict:
+          now: float | None = None, curate_window_hours: int = DEFAULT_CURATE_WINDOW_HOURS) -> dict:
     """Scan done subagents in the window; return the report dict (no writes)."""
     now = time.time() if now is None else now
     root = root.resolve()
@@ -176,6 +234,7 @@ def check(root: Path, days: int = DEFAULT_DAYS, min_result_chars: int = DEFAULT_
 
     roles = sorted(p.name for p in (root / "instructions" / "agents").glob("*") if p.is_dir())
     entries = rh.scan_subagents(subs_dir, now=now)
+    dispatch_lines = load_dispatch_lines(root)
 
     report: dict = {
         "window_days": days,
@@ -184,6 +243,7 @@ def check(root: Path, days: int = DEFAULT_DAYS, min_result_chars: int = DEFAULT_
         "skipped_small": 0,
         "harvested": [],
         "flagged": [],
+        "uncurated": [],
         "checked_at": now,
     }
     window_start = now - window_seconds
@@ -210,6 +270,8 @@ def check(root: Path, days: int = DEFAULT_DAYS, min_result_chars: int = DEFAULT_
         brief = first_user_brief(agent_dir / "events.jsonl")
         finish_ts = (agent_dir / "events.jsonl").stat().st_mtime
         role = detect_role(brief, roles)
+        # Precise evidence first (Pipe 3): a raw harvest line keyed by the dispatch id.
+        raw_lines = raw_lines_for(dispatch_lines, subagent_id)
         exp_hits = experience_harvested(root, role, finish_ts)
         rec_hits = record_harvested(work_root, subagent_id, finish_ts)
         # Git evidence (one shared log call): a harvest path committed at/after the
@@ -237,11 +299,19 @@ def check(root: Path, days: int = DEFAULT_DAYS, min_result_chars: int = DEFAULT_
             "role": role,
             "result_chars": result_size,
             "brief_excerpt": brief[:140].replace("\n", " "),
+            "raw_line": bool(raw_lines),
+            "raw_lesson": next((l.get("lesson") for l in raw_lines if l.get("lesson")), None),
             "experience_hits": [str(p.relative_to(root)) if p.is_relative_to(root) else str(p) for p in exp_hits],
             "record_hits": [str(p.relative_to(work_root)) if p.is_relative_to(work_root) else str(p) for p in rec_hits],
         }
         if exp_hits or rec_hits:
             report["harvested"].append(row)
+        elif raw_lines:
+            # Raw line booked (the loop's mechanical half works) but neither mtime nor git
+            # evidence shows a curated experience/RECORD entry — the curation half is lagging.
+            dispatch_date = next((l.get("date") for l in raw_lines if l.get("date")), None)
+            row["curated"] = curated_after(root, role, dispatch_date)
+            (report["harvested"] if row["curated"] else report["uncurated"]).append(row)
         else:
             report["flagged"].append(row)
     return report
@@ -252,8 +322,16 @@ def format_report(report: dict) -> str:
     lines.append(
         f"harvest_check: {report['in_window']} done dispatch(es) in the last {report['window_days']}d "
         f"({report['skipped_small']} skipped as bounded checks), "
-        f"{len(report['harvested'])} harvested, {len(report['flagged'])} UNHARVESTED"
+        f"{len(report['harvested'])} harvested, {len(report['uncurated'])} UNCURATED, "
+        f"{len(report['flagged'])} UNHARVESTED"
     )
+    if report["uncurated"]:
+        lines.append("")
+        lines.append("Uncurated (raw harvest line written by the manager, but the role's experience.md shows no entry dated at/after the dispatch — curation duty pending, 48h window):")
+        lines.append("| id | role | raw lesson | brief (excerpt) |")
+        lines.append("|---|---|---|---|")
+        for row in report["uncurated"]:
+            lines.append(f"| {row['id']} | {row['role'] or '-'} | {row.get('raw_lesson') or '-'} | {row['brief_excerpt']} |")
     if report["flagged"]:
         lines.append("")
         lines.append("Flagged (worker finished, no harvest entry found):")
@@ -280,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="results below this size are treated as bounded checks (default 1000)")
     parser.add_argument("--subagents-dir", default=None, help="override .pi/subagents location (tests)")
     parser.add_argument("--work-dir", default=None, help="override work/ root for RECORD search (tests)")
+    parser.add_argument("--curate-window-hours", type=int, default=DEFAULT_CURATE_WINDOW_HOURS,
+                        help="hours after the raw harvest line within which curation is expected (default 48)")
     parser.add_argument("--json", action="store_true", help="emit the raw report dict")
     parser.add_argument("--strict", action="store_true",
                         help="exit 1 when flagged work exists (default: advisory exit 0)")
@@ -294,13 +374,14 @@ def main(argv: list[str] | None = None) -> int:
         min_result_chars=args.min_result_chars,
         subagents_dir=subagents_dir,
         work_dir=work_dir,
+        curate_window_hours=args.curate_window_hours,
     )
     if args.json:
         print(json.dumps(report, indent=2))
     else:
         print(format_report(report))
-    if args.strict and report["flagged"]:
-        print("harvest_check: --strict: unharvested dispatches present", file=sys.stderr)
+    if args.strict and (report["flagged"] or report["uncurated"]):
+        print("harvest_check: --strict: unharvested or uncurated dispatches present", file=sys.stderr)
         return 1
     return 0
 

@@ -3,7 +3,7 @@ import type { ModelSource } from "./model-routing.ts";
 export type ReportStatus = "progress" | "blocked" | "ready" | "failed" | "dropped";
 export type SubagentState = "queued" | "running" | "done" | "failed" | "stopped";
 
-export interface Report { status: ReportStatus; summary: string; question?: string; at: string }
+export interface Report { status: ReportStatus; summary: string; question?: string; at: string; /** Optional worker self-report: a ≤300-char transferable lesson, verified-result-backed (Pipe 3 harvest); omit if none. */ lesson?: string }
 
 export interface SpawnOptions {
   task: string;
@@ -38,6 +38,12 @@ export interface SubagentInfo {
   tools?: string[];
   /** Role selector passed at spawn (Theme D4 routing input); absent when not provided. */
   role?: string;
+  /** Where the identity role came from (Pipe 1): an explicit [role:] token, the spawn `role` option, the parent's PI_AGENT_ROLE env, or none. */
+  roleSource?: "explicit" | "option" | "env" | "none";
+  /** Derived role-instance id (Pipe 1): role-<name>[.<spec>]@<project>; absent when roleSource is none. */
+  instanceId?: string;
+  /** Base instance id shared by fanout members (members carry -a/-b/-c suffixes on instanceId). */
+  instanceBase?: string;
   session?: string;
   reports: Report[];
   result?: string;
@@ -70,6 +76,8 @@ export interface FanoutMemberResult {
   spawnedBy: string[];
   /** Spawn depth: 1 = spawned by the root session. */
   depth: number;
+  /** Derived role-instance id (Pipe 1), when the dispatch carried a role. */
+  instanceId?: string;
 }
 
 /** Minimal child-process surface so tests can mock pi. */

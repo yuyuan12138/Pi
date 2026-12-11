@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ChildLike, FanoutMemberResult, Report, ReportStatus, SpawnFn, SpawnOptions, SubagentInfo } from "./types.ts";
 import { loadModelRouting, projectTagOf, resolveModel } from "./model-routing.ts";
 import type { ModelRoutingConfig } from "./model-routing.ts";
+import { appendDispatchLog, EXPERIENCE_CAP_BYTES, loadExperienceTail } from "./experience.ts";
 import type { Exec } from "../types.ts";
 
 export const REPORT_TOOL = "report_to_parent";
@@ -12,6 +13,16 @@ export const SPAWN_TOOL = "subagent_spawn";
 export const SPAWN_TAG_ENV = "PI_SPAWN_REQUIRE_PROJECT_TAG";
 /** Literal [project:<name>] token every spawned task must carry (format only; see the gate below). */
 const PROJECT_TAG_RE = /\[project:[^\]\s]+\]/;
+/** Kill switch for the role-instance gate (default ON; "0"/"false" disables — degraded-mode ops). */
+export const SPAWN_ROLE_ENV = "PI_SPAWN_REQUIRE_ROLE";
+/** Env var a child inherits its role name through (Pipe 1 fallback-derive + recursion). */
+export const ROLE_INHERIT_ENV = "PI_AGENT_ROLE";
+/** Env var a one-shot worker sees its derived instance id through (reporting/harvest attribution; no session state). */
+export const INSTANCE_ENV = "PI_AGENT_INSTANCE";
+/** Env var pointing at the PiAgents repo root for per-role record trees (tests / non-repo cwds). */
+export const AGENTS_HOME_ENV = "PI_AGENTS_HOME";
+/** Literal [role:<name>[.<spec>]] token: the Pipe-1 identity role. Format only — roster truth stays with the coordinator guard (AGENT-ORG §4). */
+export const ROLE_RE = /\[role:([a-z][a-z-]*)(?:\.([a-z][a-z-]*))?\]/i;
 /** Max fanout per spawn call (best-of-N candidates). */
 export const MAX_FANOUT = 3;
 /** Per-agent spawn budget when PI_SPAWN_BUDGET is unset (fanout of N counts as N). */
@@ -60,6 +71,67 @@ export function missingProjectTagError(task: string): Error {
     `Format only — registry validation is owned by the coordinator-side guard (pi-coordinator-guard). ` +
     `Set ${SPAWN_TAG_ENV}=0 to restore untagged spawning in degraded mode.`,
   );
+}
+
+/**
+ * Role-instance gate state from PI_SPAWN_REQUIRE_ROLE: same semantics as the spawn-tag gate
+ * (parseSpawnTagRequired). ON unless "0"/"false"; unset/empty/garbage = ON.
+ */
+export function parseSpawnRoleRequired(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === "") return true;
+  const v = raw.trim().toLowerCase();
+  return !(v === "0" || v === "false");
+}
+
+/**
+ * Deny error for a role-less spawn at the spawner chokepoint. Same actionable shape as
+ * missingProjectTagError: what is missing, the exact fix, the division of labor, the kill switch.
+ */
+export function missingRoleError(task: string): Error {
+  return new Error(
+    `pi-superagent role gate: subagent_spawn task has no identity role — add a [role:<name>[.<spec>]] token ` +
+    `(task head: ${JSON.stringify(truncate(task, 80))}), or pass the spawn \`role\` option. ` +
+    `Every dispatch gets a derived instance id role-<name>[.<spec>]@<project> so per-role memory can accumulate ` +
+    `(AGENT-ORG §5.1). Format only — roster validation is owned by the coordinator-side guard. ` +
+    `Set ${SPAWN_ROLE_ENV}=0 to restore role-less spawning in degraded mode.`,
+  );
+}
+
+/** Result of role resolution at the gate: the role name and where it came from. */
+export interface RoleResolution {
+  role?: string;
+  source: "explicit" | "option" | "env" | "none";
+}
+
+/**
+ * Pipe 1 role supply, in precedence order: an explicit [role:coder(.spec)] token in the brief
+ * (lower-cased verbatim) > the spawn `role` option > the parent's PI_AGENT_ROLE env (the
+ * fallback-derive 80% path — a coder node spawning a scout naturally yields role-scout) > none.
+ */
+export function resolveRole(task: string | undefined, optionRole: string | undefined, parentEnv: string | undefined): RoleResolution {
+  const m = ROLE_RE.exec(String(task ?? ""));
+  if (m) {
+    const spec = m[2] ? `.${m[2].toLowerCase()}` : "";
+    return { role: m[1].toLowerCase() + spec, source: "explicit" };
+  }
+  if (optionRole && optionRole.trim()) return { role: optionRole.trim(), source: "option" };
+  if (parentEnv && parentEnv.trim()) return { role: parentEnv.trim(), source: "env" };
+  return { source: "none" };
+}
+
+/**
+ * Pure instance-id derivation (AGENT-ORG §5.1: the router derives, never asks):
+ * role-<name>[.<spec>]@<project>, suffixed -2/-3… when the same base instance is already in
+ * flight on this manager (concurrency rule §5.1.3). Fanout members suffix -a/-b/-c on top.
+ */
+export function deriveInstanceId(task: string, role: string, inFlight: Set<string>): string {
+  const project = projectTagOf(task);
+  let base = project ? `role-${role}@${project}` : `role-${role}`;
+  if (!inFlight.has(base)) return base;
+  for (let k = 2; ; k++) {
+    const candidate = `${base}-${k}`;
+    if (!inFlight.has(candidate)) return candidate;
+  }
 }
 
 function parseSpawnChain(raw: string | undefined): string[] {
@@ -140,6 +212,10 @@ export interface ManagerOptions {
   spawnBudget?: number;
   /** Require a [project:<name>] token in every spawned task (default: PI_SPAWN_REQUIRE_PROJECT_TAG env, unset = on). Format only — registry truth is the coordinator guard's. */
   requireProjectTag?: boolean;
+  /** Require an identity role (explicit [role:] token, `role` option, or PI_AGENT_ROLE) on every spawn — ALL spawns, deep leaves included (user ruling 2026-12-10: no exemption; sub-spawns inherit via PI_AGENT_ROLE). Default: PI_SPAWN_REQUIRE_ROLE env, unset = on. Format only. */
+  requireRole?: boolean;
+  /** Root of the per-role record trees (<root>/<role>/records/…): experience ledger (Pipe 2) + dispatch log (Pipe 3). Default: PI_AGENTS_HOME env, else instructions/agents under the spawner's cwd. */
+  agentsRoot?: string;
   /** Declarative model routing table (Theme D4). When the KEY is present the value is pinned as-is (tests pass `undefined` for hermetic runs); when the key is absent it is loaded ONCE from ~/.pi/agent/model-routing.json — absent file = exactly current behavior. Latched for the manager's lifetime. */
   modelRouting?: ModelRoutingConfig;
 }
@@ -172,6 +248,10 @@ export class SubagentManager {
   private used = 0;
   /** Spawn-tag gate (project-space routing): every spawned task must carry [project:<name>]. Format only. */
   private requireProjectTag: boolean;
+  /** Role-instance gate (Pipe 1): every spawn must resolve to a role (token/option/env). Format only. */
+  private requireRole: boolean;
+  /** Root of the per-role record trees for experience injection (Pipe 2) and the harvest log (Pipe 3). */
+  private agentsRoot: string;
   /** Declarative routing table (Theme D4), latched at construction: explicit model args always win; the table only fills the default slot. */
   private modelRouting: ModelRoutingConfig | undefined;
 
@@ -190,6 +270,10 @@ export class SubagentManager {
     // Env-pinned at construction (same precedent as depth/budget): the kill switch is an
     // ops-level setting for the whole session, not a per-call toggle.
     this.requireProjectTag = o.requireProjectTag ?? parseSpawnTagRequired(process.env[SPAWN_TAG_ENV]);
+    // Role gate (Pipe 1): env-pinned at construction, same precedent as the spawn-tag gate.
+    this.requireRole = o.requireRole ?? parseSpawnRoleRequired(process.env[SPAWN_ROLE_ENV]);
+    // Per-role record trees: explicit option > PI_AGENTS_HOME > instructions/agents under cwd.
+    this.agentsRoot = o.agentsRoot ?? join(process.env[AGENTS_HOME_ENV] ?? process.cwd(), "instructions", "agents");
     // Model routing (Theme D4): latched at construction (same precedent as the spawn-tag gate).
     // "modelRouting" present in the options pins the value (tests pass `undefined` for hermetic
     // runs); otherwise the config file is read ONCE here — absent file = exactly the pre-D4
@@ -235,6 +319,17 @@ export class SubagentManager {
     // and validates the dispatches it sees); this gate is format-only by design.
     // Kill switch: PI_SPAWN_REQUIRE_PROJECT_TAG=0|false restores untagged spawning.
     if (this.requireProjectTag && !PROJECT_TAG_RE.test(opts.task ?? "")) throw missingProjectTagError(opts.task ?? "");
+    // Role-instance gate (Pipe 1, user ruling: applies to ALL spawns including deep worker
+    // leaves — sub-spawns inherit a role via PI_AGENT_ROLE, so "the parent has one" is the
+    // normal supply path; a role-less brief with a role-less parent is the only deny).
+    // Same chokepoint rationale and division of labor as the project-tag gate above: format
+    // only here; roster truth is the coordinator guard's. Kill switch: PI_SPAWN_REQUIRE_ROLE=0|false.
+    const roleRes = resolveRole(opts.task, opts.role, process.env[ROLE_INHERIT_ENV]);
+    if (this.requireRole && !roleRes.role) throw missingRoleError(opts.task ?? "");
+    // Instance id (Pipe 1): derived once per spawn call — fanout members share the base id
+    // with -a/-b/-c suffixes on their own instanceId (BoN candidates for one objective).
+    const inFlight = new Set([...this.subs.values()].filter((s) => s.info.state === "queued" || s.info.state === "running").map((s) => s.info.instanceBase).filter((b): b is string => !!b));
+    const instanceBase = roleRes.role ? deriveInstanceId(opts.task, roleRes.role, inFlight) : undefined;
     if (opts.session !== undefined && !SESSION_ID_RE.test(opts.session)) throw new Error(`invalid subagent session id: ${opts.session}`);
     if (opts.tools) {
       const bad = opts.tools.find((t) => !CHILD_BUILTIN_TOOLS.includes(t));
@@ -266,7 +361,11 @@ export class SubagentManager {
         );
         const logDir = join(this.o.baseDir, dirName);
         mkdirSync(logDir, { recursive: true });
-        const info: SubagentInfo = { id, label: opts.label ?? opts.task.slice(0, 40), task: opts.task, state: "queued", cwd: opts.cwd ?? this.o.baseDir, model: opts.model, role: opts.role, tools: opts.tools, session: opts.session, reports: [], logDir, toolCalls: 0, spawnedBy: [...this.childSpawnedBy], depth: this.childDepth };
+        const info: SubagentInfo = { id, label: opts.label ?? opts.task.slice(0, 40), task: opts.task, state: "queued", cwd: opts.cwd ?? this.o.baseDir, model: opts.model, role: roleRes.role ?? opts.role, roleSource: roleRes.source, tools: opts.tools, session: opts.session, reports: [], logDir, toolCalls: 0, spawnedBy: [...this.childSpawnedBy], depth: this.childDepth };
+        if (instanceBase) {
+          info.instanceBase = instanceBase;
+          info.instanceId = n > 1 ? `${instanceBase}-${FANOUT_LETTERS[i]}` : instanceBase;
+        }
         if (n > 1) info.fanout = { groupId: base, total: n, index: i, memberIds };
         if (opts.isolate) {
           if (!this.o.exec) throw new Error("isolate requires git exec");
@@ -352,6 +451,8 @@ export class SubagentManager {
       requested: requested ?? null,
       project: projectTagOf(l.info.task) ?? null,
       role: l.info.role ?? null,
+      roleSource: l.info.roleSource ?? null,
+      instance: l.info.instanceId ?? null,
       resolved: resolution.model,
       source: resolution.source,
     }));
@@ -359,7 +460,12 @@ export class SubagentManager {
     // spawned by the root session; depth is uncapped observability/lineage, and the per-agent
     // budget (PI_SPAWN_BUDGET, fanout counts as N) is the only runaway bound. PI_SPAWN_CHAIN is
     // the child's ancestor id chain for lineage reporting.
-    const env = { ...process.env, PI_SUBAGENT_ID: id, SUPERAGENT_WORKER: "1", PI_SPAWN_DEPTH: String(this.childDepth), PI_SPAWN_CHAIN: this.childSpawnedBy.join(",") };
+    const env: NodeJS.ProcessEnv = { ...process.env, PI_SUBAGENT_ID: id, SUPERAGENT_WORKER: "1", PI_SPAWN_DEPTH: String(this.childDepth), PI_SPAWN_CHAIN: this.childSpawnedBy.join(",") };
+    // Pipe 1 inheritance: the child learns its own role (for ITS sub-spawns' fallback derive)
+    // and, when one-shot, its instance id for reporting/harvest attribution. A named session
+    // keeps session identity = instance identity (no PI_AGENT_INSTANCE; no second id).
+    if (l.info.role) env[ROLE_INHERIT_ENV] = l.info.role;
+    if (l.info.instanceId && !l.info.session) env[INSTANCE_ENV] = l.info.instanceId;
     let child: ChildLike;
     try { child = this.o.spawn(this.o.piCommand ?? "pi", args, { cwd: l.info.cwd, env }); }
     catch (e) { return this.finish(l, "failed", undefined, String((e as Error).message)); }
@@ -369,7 +475,27 @@ export class SubagentManager {
     child.stdout?.on("data", (b) => this.onData(l, b.toString()));
     child.stderr?.on("data", (b) => this.log(l, "stderr.log", b.toString()));
     child.on("exit", (code) => { if (!l.finished) this.finish(l, "failed", undefined, `pi exited (code ${code}) before finishing`); });
-    this.send(l, { type: "prompt", message: l.info.task });
+    // Pipe 2 — experience injection at launch, into the TASK MESSAGE (never the system prompt:
+    // the f1d1899 prefix-cache fix keeps the system prompt byte-stable; the lessons block is
+    // bounded, dated, env-fact-free, and sits before the brief so same-role dispatches share a
+    // cacheable prefix up to the first divergent lesson byte). No derived role -> no injection.
+    // With prune:true (mechanical date-rolling, user ruling) the ledger is rolled first when the
+    // dated tail exceeds the cap; rolled-off lines land in dispatch-log.jsonl as pruned entries.
+    const lessons = l.info.role
+      ? loadExperienceTail({
+          root: this.agentsRoot,
+          role: l.info.role,
+          cap: EXPERIENCE_CAP_BYTES,
+          prune: true,
+          onPruned: (role, pruned) => appendDispatchLog(this.agentsRoot, role, pruned.map((entry) => ({
+            date: new Date(this.now()).toISOString().slice(0, 10),
+            kind: "pruned",
+            instance: `role-${role}`,
+            entry,
+          }))),
+        })
+      : undefined;
+    this.send(l, { type: "prompt", message: lessons ? `${lessons}\n\n---\n\n${l.info.task}` : l.info.task });
   }
 
   private send(l: Live, cmd: Record<string, unknown>): Promise<any> {
@@ -410,8 +536,8 @@ export class SubagentManager {
     if (ev.type === "agent_settled") void this.onSettled(l, ev.aborted);
   }
 
-  private onReport(l: Live, a: { status?: ReportStatus; summary?: string; question?: string }) {
-    const r: Report = { status: a.status ?? "progress", summary: truncate(String(a.summary ?? ""), 500), question: a.question ? truncate(String(a.question), 500) : undefined, at: new Date(this.now()).toISOString() };
+  private onReport(l: Live, a: { status?: ReportStatus; summary?: string; question?: string; lesson?: string }) {
+    const r: Report = { status: a.status ?? "progress", summary: truncate(String(a.summary ?? ""), 500), question: a.question ? truncate(String(a.question), 500) : undefined, lesson: a.lesson ? truncate(String(a.lesson), 300) : undefined, at: new Date(this.now()).toISOString() };
     l.info.reports.push(r);
     this.d.onChange?.();
     if (r.status === "progress") {
@@ -467,16 +593,50 @@ export class SubagentManager {
     if (l.throttleTimer) clearTimeout(l.throttleTimer);
     l.info.state = state; l.info.result = result; l.info.error = error;
     l.info.endedAt = new Date(this.now()).toISOString();
+    this.writeHarvestLine(l);
     const waiters = l.waiters; l.waiters = [];
     for (const w of waiters) w(l.info);
     try { l.child?.stdin?.end(); l.child?.kill("SIGTERM"); } catch { /* ignore */ }
     this.log(l, "result.md", result ?? error ?? state);
-    const head = `[subagent ${l.info.id} · ${l.info.label}] ${state} (depth ${l.info.depth}, spawned_by ${l.info.spawnedBy.join(" > ") || "root"})`;
+    const head = `[subagent ${l.info.id}${l.info.instanceId ? ` · ${l.info.instanceId}` : ""} · ${l.info.label}] ${state} (depth ${l.info.depth}, spawned_by ${l.info.spawnedBy.join(" > ") || "root"})`;
     const body = state === "done" ? truncate(result || "(no final text)", this.resultMax) : state === "failed" ? `error: ${truncate(error ?? "", 800)}` : "stopped by request";
     const wt = l.info.worktree ? `\n(worktree ${l.info.worktree}, branch ${l.info.branch})` : "";
     if (state !== "stopped") this.d.deliver(`${head}:\n${body}${wt}\nFull log: subagent_result id=${l.info.id} log=true`, { wake: true, id: l.info.id });
     this.maybeCompleteGroup(l.info);
     this.pump();
+  }
+
+  /** Pipe 3 — raw harvest ledger: one JSONL line per terminal settle, written by the manager
+   *  from data it independently holds, so the loop's bookkeeping can never be skipped. The
+   *  worker's lesson (report_to_parent `lesson` param, or a `LESSON:` marker in the final text)
+   *  is claimed experience: verified:false by construction, injected to parents NEVER (Pipe 2
+   *  reads only the curated experience.md). Missing lesson is allowed and simply absent —
+   *  settlement is never refused for it (fabrication risk; c5b9a22 scope unchanged). */
+  private writeHarvestLine(l: Live) {
+    const info = l.info;
+    if (!info.instanceId || !info.role) return;
+    const lesson = info.reports.map((r) => r.lesson).find(Boolean)
+      ?? (/\bLESSON:\s*(.+)/.exec(info.result ?? "")?.[1]?.trim() ?? undefined);
+    const started = info.startedAt ? Date.parse(info.startedAt) : NaN;
+    const durationMs = Number.isFinite(started) ? Math.max(0, this.now() - started) : undefined;
+    appendDispatchLog(this.agentsRoot, info.role, [{
+      date: new Date(this.now()).toISOString().slice(0, 10),
+      instance: info.instanceId,
+      dispatch: info.id,
+      member: info.fanout && info.fanout.total > 1 ? FANOUT_LETTERS[info.fanout.index] : undefined,
+      project: projectTagOf(info.task) ?? null,
+      role: info.role,
+      status: info.state,
+      emptySettlement: info.emptySettlement === true ? true : undefined,
+      lesson: lesson ? truncate(lesson, 300) : undefined,
+      verified: false,
+      resultRef: join(info.logDir, "result.md"),
+      depth: info.depth,
+      spawnedBy: info.spawnedBy.join(">") || "root",
+      durationMs,
+      toolCalls: info.toolCalls,
+      at: new Date(this.now()).toISOString(),
+    }]);
   }
 
   /** Once every member of the sub's fanout group is terminal, resolve the combined result and
@@ -508,6 +668,7 @@ export class SubagentManager {
       worktree: info.worktree,
       spawnedBy: [...info.spawnedBy],
       depth: info.depth,
+      instanceId: info.instanceId,
     };
   }
 
