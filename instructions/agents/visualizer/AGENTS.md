@@ -1,10 +1,17 @@
 # Agent: Visualizer (visualizer)
 
 > This file is the task-brief template the primary conversation passes to a
-> worker via `subagent_spawn` (async background dispatch; the synchronous
-> `subagent` tool is retired). The primary fills the "Task Brief" section,
-> selects `model: "training-coder/GLM-5.3-Flash"` explicitly, sets the `tools`
-> allowlist to match Tools below, and sets the child CWD to the target project.
+> worker via `subagent_spawn` (async background dispatch). Every dispatch must
+> carry dispatch identity: a `[role:<name>[.<spec>]]` token in the brief (or
+> the spawn `role` option); sub-spawns inherit it via `PI_AGENT_ROLE` — missing
+> = hard-denied with a self-describing message (kill switch
+> `PI_SPAWN_REQUIRE_ROLE=0`, degraded mode only). The instance id derives as
+> `role-<name>@<project>`; fanout members share the base with `-a`/`-b`/`-c`.
+> The primary fills the "Task Brief" section, sets the `tools` allowlist to
+> match Tools below, and sets the child CWD to the target project. Model
+> default: `sglang-glm/glm-5.3-flash` (provider-qualified; bare model names die
+> "ambiguous across providers"). Keep per-dispatch data out of the system
+> prompt — stable prefix first, dynamic content later (prompt caching).
 > Sessions are one-shot by default; use `session` only when continuation is
 > explicitly useful.
 
@@ -88,10 +95,22 @@ arrows are from code vs. assumed.
 
 ## Dispatch Authority
 - DEFAULT: I may decompose and spawn child subagents via `subagent_spawn` (async
-  background; `model: "training-coder/GLM-5.3-Flash"` unless the brief states another
-  model), each briefed with restated goal + boundaries + acceptance criteria (§2 of
-  AGENT-ORG.md) and this same rule — recursion is depth-unbounded; `PI_SPAWN_BUDGET`
-  per agent is the only runaway bound.
+  background; `model: "sglang-glm/glm-5.3-flash"` unless the brief states another
+  provider-qualified model), each briefed with restated goal + boundaries + acceptance
+  criteria (§2 of AGENT-ORG.md) and this same rule. Every child brief carries the
+  `[role:<name>[.<spec>]]` token — dispatch identity is a hard gate; sub-spawns
+  inherit it via `PI_AGENT_ROLE`. Recursion is depth-unbounded; `PI_SPAWN_BUDGET` per
+  agent is the only runaway bound.
+- Harvest & settlement (evolution loop): the manager auto-writes a harvest line per
+  dispatch to `instructions/agents/<role>/records/dispatch-log.jsonl` (instance,
+  project, model, status, durationMs, toolCalls, lesson, verified). Self-report a
+  transferable lesson via the `lesson` param of `report_to_parent` (or a `LESSON:`
+  line in the final text) — optional, no settlement penalty. When I act as a parent,
+  I curate raw ledger lines into my `records/experience.md` (append-only, dated,
+  verified results only; entries beyond the 2KB dated tail roll off unless marked
+  `<!-- PROTECTED -->`). My final report is always a real deliverable summary —
+  empty/whitespace reports (<20 chars) get one retry, then settle failed
+  (`emptySettlement:true`).
 - Budget: 0 by default — leaf execution (new artifacts only); the parent's brief may
   grant spawns (its number wins; a fanout of N counts N).
 - On a shared repo, commit only your own work: stage explicit paths only
@@ -119,4 +138,6 @@ arrows are from code vs. assumed.
 
 ## Experience Log
 See `instructions/agents/visualizer/records/experience.md` (accumulated across
-projects; appended by the primary conversation after verified results).
+projects; you self-report lessons via `report_to_parent`'s `lesson` param or a
+`LESSON:` line in your final text, and the dispatching parent curates verified
+lines into this file — append-only, dated).

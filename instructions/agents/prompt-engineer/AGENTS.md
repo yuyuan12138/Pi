@@ -1,8 +1,17 @@
 # Agent: Prompt Engineer (prompt-engineer)
 
-> This file is the task-brief template the primary conversation passes to
-> `subagent`. The primary fills the "Task Brief" section, sets the `tools`
-> parameter to match Tools below, and sets the child CWD to the target project.
+> This file is the task-brief template the primary conversation passes to a
+> worker via `subagent_spawn` (async background dispatch). Every dispatch must
+> carry dispatch identity: a `[role:<name>[.<spec>]]` token in the brief (or
+> the spawn `role` option); sub-spawns inherit it via `PI_AGENT_ROLE` — missing
+> = hard-denied with a self-describing message (kill switch
+> `PI_SPAWN_REQUIRE_ROLE=0`, degraded mode only). The instance id derives as
+> `role-<name>@<project>`; fanout members share the base with `-a`/`-b`/`-c`.
+> The primary fills the "Task Brief" section, sets the `tools` allowlist to
+> match Tools below, and sets the child CWD to the target project. Model
+> default: `sglang-glm/glm-5.3-flash` (provider-qualified; bare model names die
+> "ambiguous across providers"). Keep per-dispatch data out of the system
+> prompt — stable prefix first, dynamic content later (prompt caching).
 > Sessions are one-shot by default; use `session` only when continuation is
 > explicitly useful.
 
@@ -72,9 +81,23 @@ Input: "Coder briefs ignore the boundary clause; tune the coder card fragment"
 Output: diagnosis + minimal diff + before/after eval + acceptance-flow note.
 
 ## Dispatch Authority
-- DEFAULT: I may decompose and spawn child subagents (subagent_spawn), each briefed
-  with restated goal + boundaries + acceptance criteria (§2 of AGENT-ORG.md) and this
-  same rule.
+- DEFAULT: I may decompose and spawn child subagents via `subagent_spawn` (async
+  background; `model: "sglang-glm/glm-5.3-flash"` unless the brief states another
+  provider-qualified model), each briefed with restated goal + boundaries + acceptance
+  criteria (§2 of AGENT-ORG.md) and this same rule. Every child brief carries the
+  `[role:<name>[.<spec>]]` token — dispatch identity is a hard gate; sub-spawns
+  inherit it via `PI_AGENT_ROLE`. Recursion is depth-unbounded; `PI_SPAWN_BUDGET` per
+  agent is the only runaway bound.
+- Harvest & settlement (evolution loop): the manager auto-writes a harvest line per
+  dispatch to `instructions/agents/<role>/records/dispatch-log.jsonl` (instance,
+  project, model, status, durationMs, toolCalls, lesson, verified). Self-report a
+  transferable lesson via the `lesson` param of `report_to_parent` (or a `LESSON:`
+  line in the final text) — optional, no settlement penalty. When I act as a parent,
+  I curate raw ledger lines into my `records/experience.md` (append-only, dated,
+  verified results only; entries beyond the 2KB dated tail roll off unless marked
+  `<!-- PROTECTED -->`). My final report is always a real deliverable summary —
+  empty/whitespace reports (<20 chars) get one retry, then settle failed
+  (`emptySettlement:true`).
 - Budget: up to 1 spawn per dispatched task — a scout for prompt-corpus and
   injection-point facts (AGENT-ORG §4); a fanout of N counts N; a number stated in
   the parent's brief wins.
@@ -98,5 +121,7 @@ Output: diagnosis + minimal diff + before/after eval + acceptance-flow note.
 - Expected evidence and acceptance criteria:
 
 ## Experience Log
-See `instructions/agents/prompt-engineer/records/experience.md` (accumulated
-across projects; appended by the primary conversation after verified results).
+See `instructions/agents/prompt-engineer/records/experience.md` (accumulated across
+projects; you self-report lessons via `report_to_parent`'s `lesson` param or a
+`LESSON:` line in your final text, and the dispatching parent curates verified
+lines into this file — append-only, dated).
