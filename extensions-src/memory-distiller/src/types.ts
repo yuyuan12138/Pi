@@ -82,6 +82,8 @@ export interface DistillRunStats extends ScanStats {
 	extracted: number;
 	duplicates: number;
 	credentialsSkipped: number;
+	/** Candidates dropped as guard-denial/interstitial noise before any LLM call. */
+	filteredNoise: number;
 	/** Atoms actually appended (0 for dry-run). */
 	written: number;
 	atomsFile: string | null;

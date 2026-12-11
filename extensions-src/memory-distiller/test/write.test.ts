@@ -123,6 +123,60 @@ describe("runDistillation write path (Theme B1 acceptance)", () => {
 		expect(all.some((s) => s.includes("xoxb-"))).toBe(false);
 	});
 
+	it("guard-denial-only session is fully filtered: no LLM call, filteredNoise counted", async () => {
+		const dir = tmp();
+		const sessionDir = path.join(dir, "sessions");
+		writeFixtureSession(sessionDir, "s2.jsonl", {
+			compactions: [
+				{
+					id: "comp2",
+					timestamp: "2026-11-13T09:04:00.000Z",
+					observations: [
+						{
+							id: "bb1",
+							content: "pi-coordinator-guard (enforce): subagent_spawn is missing the required project attribution token — add a project tag at the task head in the documented square-bracket format.",
+							timestamp: "2026-11-13 09:03",
+						},
+						{
+							id: "bb2",
+							content: "[project:<name>] Prefix the task with the attributed project, e.g. a task head naming the PiAgents project.",
+							timestamp: "2026-11-13 09:03",
+						},
+					],
+				},
+			],
+		});
+		const kbRoot = path.join(dir, "kb");
+		const statePath = path.join(dir, "state.json");
+		const deps: Parameters<typeof runDistillation>[0] = {
+			cwd: "/tmp/Fake_Project",
+			sessionDir,
+			kbRoot,
+			statePath,
+			log: () => {},
+			model: { provider: "test", id: "test-model" },
+			modelRegistry: {
+				hasConfiguredAuth: () => true,
+				streamSimple: () => {
+					throw new Error("LLM MUST NOT be called for noise-only sessions");
+				},
+			},
+		};
+		const stats = await runDistillation(deps, { dryRun: false, trigger: "idle-debounce" });
+		expect(stats.candidates).toBe(2);
+		expect(stats.filteredNoise).toBe(2);
+		expect(stats.llmUsed).toBe(false); // no tokens burned
+		expect(stats.degradedReason).toBeNull(); // not a degrade — a deliberate skip
+		expect(stats.written).toBe(0);
+		// lastRun diagnostics record the filtered count
+		const st = new DistillerState(statePath);
+		st.load();
+		expect(st.getLastRun()).toMatchObject({ trigger: "idle-debounce", written: 0, filteredNoise: 2 });
+		// watermark advanced so the noise is not re-fed on the next run
+		const stats2 = await runDistillation(deps, { dryRun: false, trigger: "idle-debounce" });
+		expect(stats2.candidates).toBe(0);
+	});
+
 	it("LLM path is used when a model + auth + streamSimple exist; drafts carry origin=llm", async () => {
 		const f = fixture();
 		const deps = {

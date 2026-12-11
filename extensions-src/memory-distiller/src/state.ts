@@ -31,6 +31,8 @@ export interface LastRunSummary {
 	written: number;
 	llmUsed: boolean;
 	degradedReason: string | null;
+	/** Additive, optional: guard-denial/interstitial candidates filtered before the LLM (2026-12-11). */
+	filteredNoise?: number;
 	atomsFile: string | null;
 }
 
@@ -45,7 +47,8 @@ function isLastRunSummary(v: unknown): v is LastRunSummary {
 		typeof r.written === "number" &&
 		typeof r.llmUsed === "boolean" &&
 		(r.degradedReason === null || typeof r.degradedReason === "string") &&
-		(r.atomsFile === null || typeof r.atomsFile === "string")
+		(r.atomsFile === null || typeof r.atomsFile === "string") &&
+		(r.filteredNoise === undefined || typeof r.filteredNoise === "number")
 	);
 }
 

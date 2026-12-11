@@ -107,6 +107,7 @@ export default function memoryDistillerExtension(pi: ExtensionAPI): void {
 							llmUsed: stats.llmUsed,
 							degradedReason: stats.degradedReason,
 							duplicates: stats.duplicates,
+							filteredNoise: stats.filteredNoise,
 							credentialsSkipped: stats.credentialsSkipped,
 						});
 					} catch {

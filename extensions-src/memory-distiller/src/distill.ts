@@ -17,6 +17,7 @@ import path from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { DistillerState, type LastRunSummary } from "./state.js";
 import { scanSessionDeltas } from "./scan.js";
+import { isGuardDenialNoise } from "./noise.js";
 import {
 	DEFAULT_LLM_TIMEOUT_MS,
 	bindStreamSimple,
@@ -75,6 +76,7 @@ function lastRunSummary(stats: DistillRunStats, at: Date): LastRunSummary {
 		written: stats.written,
 		llmUsed: stats.llmUsed,
 		degradedReason: stats.degradedReason,
+		filteredNoise: stats.filteredNoise > 0 ? stats.filteredNoise : undefined,
 		atomsFile: stats.atomsFile,
 	};
 }
@@ -96,6 +98,7 @@ export async function runDistillation(
 		extracted: 0,
 		duplicates: 0,
 		credentialsSkipped: 0,
+		filteredNoise: 0,
 		written: 0,
 		atomsFile: null,
 	};
@@ -114,6 +117,13 @@ export async function runDistillation(
 	stats.candidates = scan.candidates.length;
 	stats.parseErrors = scan.parseErrors;
 
+	// Input-side noise filter (2026-12-11): guard-denial/interstitial content
+	// must never reach the LLM — it echoes the bracket-tag prose verbatim and
+	// every run degrades on unparsable output. Dropped BEFORE any model call;
+	// the dropped count lands in lastRun diagnostics (filteredNoise).
+	const candidates = scan.candidates.filter((c) => !isGuardDenialNoise(c.text));
+	stats.filteredNoise = scan.candidates.length - candidates.length;
+
 	const commitWatermarks = () => {
 		for (const [filePath, wm] of scan.newWatermarks) state.setWatermark(filePath, wm);
 		// Persist the bounded run diagnostics with the same atomic save (additive
@@ -123,7 +133,7 @@ export async function runDistillation(
 		state.save();
 	};
 
-	if (scan.candidates.length === 0) {
+	if (candidates.length === 0) {
 		if (!opts.dryRun) commitWatermarks(); // advance past processed lines even with zero yield
 		return stats;
 	}
@@ -152,15 +162,15 @@ export async function runDistillation(
 			// The LLM IS used even when its output later fails parsing — llmUsed
 			// records that a model call happened, so it stays true on degrade.
 			stats.llmUsed = true;
-			drafts = await llmExtractAtoms(scan.candidates, { model, streamSimple, timeoutMs });
+			drafts = await llmExtractAtoms(candidates, { model, streamSimple, timeoutMs });
 		} catch (err) {
 			stats.degradedReason = `llm-error: ${shortError(err instanceof Error ? err.message : String(err))}`;
 			log("LLM extraction failed; degrading to rule-based extraction:", err);
-			drafts = ruleExtractAtoms(scan.candidates);
+			drafts = ruleExtractAtoms(candidates);
 		}
 	} else {
 		stats.degradedReason = !model ? "no-model" : !streamSimple ? "no-registry-stream" : "auth-missing";
-		drafts = ruleExtractAtoms(scan.candidates);
+		drafts = ruleExtractAtoms(candidates);
 	}
 
 	// --- materialize + dedup + credential screen ----------------------------
@@ -216,6 +226,7 @@ export function formatRunStats(stats: DistillRunStats): string {
 	const extras: string[] = [];
 	if (stats.duplicates > 0) extras.push(`${stats.duplicates} duplicate(s) dropped`);
 	if (stats.credentialsSkipped > 0) extras.push(`${stats.credentialsSkipped} credential-flagged skipped`);
+	if (stats.filteredNoise > 0) extras.push(`${stats.filteredNoise} guard-noise filtered`);
 	if (stats.parseErrors > 0) extras.push(`${stats.parseErrors} unparsed line(s)`);
 	return `${head}${extras.length ? ` [${extras.join(", ")}]` : ""}${tail}`;
 }
