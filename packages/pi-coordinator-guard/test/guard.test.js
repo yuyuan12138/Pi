@@ -19,6 +19,7 @@ import coordinatorGuard, {
   resolveLogPath,
   buildAllowlist,
   editWriteDenyReason,
+  editWriteDenyAllReason,
   spawnDenyReason,
   unknownProjectDenyReason,
   MODE_ENV,
@@ -729,7 +730,7 @@ describe("extension wiring", () => {
     const handler = createGuard({ mode: "enforce", logPath: p, configPath: noConfigPath() });
     const result = await handler({ toolName: "subagent_spawn", input: { task: "no tag" } });
     assert.equal(result?.block, true);
-    assert.match(result.reason, /\[project:<name>\]/);
+    assert.match(result.reason, /missing the required project attribution token/);
     assert.equal(readLines(p)[0].decision, "denied");
     assert.equal(readLines(p)[0].category, "dispatch_missing_project_tag");
   });
@@ -780,7 +781,7 @@ describe("extension wiring", () => {
 
   test("enforce mode: allowlisted edit_write is not blocked", async () => {
     const p = tempLogPath();
-    const handler = createGuard({ mode: "enforce", logPath: p, allowlist: ["/glue"] });
+    const handler = createGuard({ mode: "enforce", logPath: p, allowlist: ["/glue"], configPath: noConfigPath() }); // pin config: a live editWrite=deny-all would reclassify this passthrough (pre-existing env leak, pinned 2026-12-11)
     const result = await handler({ toolName: "edit", input: { path: "/glue/index.js" } });
     assert.equal(result, undefined);
     assert.throws(() => statSync(p), Error);
@@ -850,7 +851,7 @@ describe("per-call mode resolution: env unset + config file (live-incident regre
     assert.ok(result && result.block === true, "enforce config must flip the SAME handler to blocking");
     assert.equal(typeof result.reason, "string");
     assert.ok(result.reason.length > 0);
-    assert.match(result.reason, /\[project:<name>\]/);
+    assert.match(result.reason, /missing the required project attribution token/);
     const lines = readLines(p);
     assert.equal(lines[0].decision, "would_deny");
     assert.equal(lines[1].mode, "enforce");
@@ -1070,7 +1071,7 @@ describe("classify.js — extractProjectTags", () => {
 describe("unknownProjectDenyReason", () => {
   test("names the offending tag, lists the registered ids, points at the log", () => {
     const reason = unknownProjectDenyReason("PiAgentz", ["minecraft", "blog"], "/log.jsonl");
-    assert.match(reason, /\[project:PiAgentz\]/);
+    assert.match(reason, /project tag "PiAgentz"/);
     assert.match(reason, /NOT in the coordinator registry/);
     assert.match(reason, /"minecraft", "blog"/);
     assert.match(reason, /\/log\.jsonl/);
@@ -1090,7 +1091,7 @@ describe("guard wiring — dispatch_unknown_project (registry-backed tag validat
     const handler = createGuard({ mode: "enforce", logPath: p, configPath: noConfigPath(), registryPath: registryFixtureDb() });
     const result = await handler({ toolCallId: "u1", toolName: "subagent_spawn", input: { task: "[project:PiAgentz] typo dispatch" } });
     assert.ok(result && result.block === true);
-    assert.match(result.reason, /\[project:PiAgentz\]/);
+    assert.match(result.reason, /project tag "PiAgentz"/);
     assert.match(result.reason, /"PiAgents", "minecraft"/); // registered ids listed
     const [line] = readLines(p);
     assert.equal(line.decision, "denied");
@@ -1117,7 +1118,7 @@ describe("guard wiring — dispatch_unknown_project (registry-backed tag validat
     const handler = createGuard({ mode: "enforce", logPath: p, configPath: noConfigPath(), registryPath: registryFixtureDb() });
     const result = await handler({ toolName: "subagent_spawn", input: { task: "[project:retired-proj] not routable" } });
     assert.ok(result && result.block === true);
-    assert.match(result.reason, /\[project:retired-proj\]/);
+    assert.match(result.reason, /project tag "retired-proj"/);
   });
 
   test("a call carrying several tags is flagged when ANY tag is unknown (first unknown named)", async () => {
@@ -1125,7 +1126,7 @@ describe("guard wiring — dispatch_unknown_project (registry-backed tag validat
     const handler = createGuard({ mode: "enforce", logPath: p, configPath: noConfigPath(), registryPath: registryFixtureDb() });
     const result = await handler({ toolName: "subagent_spawn", input: { task: "[project:PiAgents] plus [project:Nope]" } });
     assert.ok(result && result.block === true);
-    assert.match(result.reason, /\[project:Nope\]/);
+    assert.match(result.reason, /project tag "Nope"/);
   });
 
   test("observe: unknown-project tag logged as would_deny, never blocked", async () => {
@@ -1176,7 +1177,7 @@ describe("guard wiring — dispatch_unknown_project (registry-backed tag validat
     const handler = createGuard({ mode: "enforce", logPath: p, configPath: noConfigPath(), registryPath: noRegistryPath() });
     const result = await handler({ toolName: "subagent_spawn", input: { task: "no tag at all" } });
     assert.ok(result && result.block === true);
-    assert.match(result.reason, /\[project:<name>\]/); // the FORMAT deny reason, not the registry one
+    assert.match(result.reason, /missing the required project attribution token/); // the FORMAT deny reason, not the registry one
     const lines = readLines(p);
     assert.equal(lines.length, 1);
     assert.equal(lines[0].category, "dispatch_missing_project_tag"); // format gate fired first
@@ -1192,4 +1193,32 @@ describe("guard wiring — dispatch_unknown_project (registry-backed tag validat
     assert.equal(result, undefined);
     assert.equal(readLines(p)[0].category, "registry_unavailable");
   });
+});
+
+// 2026-12-11: guard denial messages land in session JSONL; the memory-distiller
+// feeds that content to the LLM, which echoed a literal placeholder bracket tag
+// verbatim as its output — degrading every idle-distill run ("no JSON array in
+// model output"). Regression: NO user-facing denial/error message may contain a
+// parseable bracket-tag literal (the placeholder shape). Describe the format in
+// prose instead.
+describe("de-placeholder denial messages (distiller-pollution regression, 2026-12-11)", () => {
+  const BRACKET_TAG_LITERAL = /\[(?:project|source|role|note)\s*:[^\]]*\]/i;
+
+  const reasons = [
+    ["spawnDenyReason", () => spawnDenyReason("/log.jsonl")],
+    ["unknownProjectDenyReason", () => unknownProjectDenyReason("PiAgentz", ["minecraft", "blog"], "/log.jsonl")],
+    ["unknownProjectDenyReason (placeholder name)", () => unknownProjectDenyReason("<name>", [], "/log.jsonl")],
+    ["editWriteDenyReason", () => editWriteDenyReason("edit", "/tmp/x.ts", ["/a", "/b"], "/log.jsonl")],
+    ["editWriteDenyAllReason", () => editWriteDenyAllReason("write", "/tmp/x.ts", "/log.jsonl")],
+  ];
+
+  for (const [name, make] of reasons) {
+    test(`${name} contains no bracket-tag literal`, () => {
+      const reason = make();
+      assert.doesNotMatch(reason, BRACKET_TAG_LITERAL, `bracket-tag literal leaked into: ${reason}`);
+      // still self-describing: names the guard and the log sink
+      assert.match(reason, /pi-coordinator-guard/);
+      assert.match(reason, /log\.jsonl/);
+    });
+  }
 });

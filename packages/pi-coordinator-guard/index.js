@@ -151,11 +151,22 @@ export function editWriteDenyAllReason(toolName, targetPath, logPath) {
   );
 }
 
-/** Actionable deny reason for an untagged subagent_spawn dispatch. */
+/**
+ * Actionable deny reason for an untagged subagent_spawn dispatch.
+ *
+ * 2026-12-11: these messages land in session JSONL and the memory-distiller
+ * feeds them to the LLM, which echoed the literal placeholder tag verbatim
+ * (bracket-tag prose in the model output degraded every distill run). User-
+ * facing messages must therefore DESCRIBE the bracket format without ever
+ * containing a parseable bracket-tag literal — regression-tested in
+ * test/guard.test.js (de-placeholder denial messages).
+ */
 export function spawnDenyReason(logPath) {
   return (
-    `pi-coordinator-guard (enforce): subagent_spawn is missing the required [project:<name>] token. ` +
-    `Prefix the task with the attributed project, e.g. "[project:PiAgents] ...". ` +
+    `pi-coordinator-guard (enforce): subagent_spawn is missing the required project attribution token — ` +
+    `add a project tag at the task head in the documented square-bracket format: the word project, ` +
+    `a colon, then the attributed project id (a real registered id, no angle brackets), ` +
+    `for example a task head attributing the PiAgents project. ` +
     `Decision logged to ${logPath}.`
   );
 }
@@ -169,7 +180,7 @@ export function spawnDenyReason(logPath) {
 export function unknownProjectDenyReason(tagName, registeredIds, logPath) {
   const ids = (registeredIds ?? []).map((id) => JSON.stringify(id)).join(", ");
   return (
-    `pi-coordinator-guard (enforce): subagent_spawn tag [project:${tagName}] names a project that is NOT in the coordinator registry. ` +
+    `pi-coordinator-guard (enforce): subagent_spawn names a project via a project tag "${tagName}" that is NOT in the coordinator registry. ` +
     `Registered project ids: ${ids || "(none)"}. Use one of these ids in the tag, or register the project with the coordinator first. ` +
     `Decision logged to ${logPath}.`
   );
