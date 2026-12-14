@@ -55,9 +55,11 @@ export function extractJsonArrayCandidates(text: string): string[] {
 
 /**
  * Strict instruction appended to the retry call when the first attempt
- * produced no parseable JSON array.
+ * produced no parseable JSON array (2026-12-14 relapse: append the explicit
+ * English nudge too — the model ignored prose-level instructions entirely).
  */
-export const STRICT_JSON_RETRY_INSTRUCTION = "输出必须是纯 JSON 数组，不要任何散文或方括号标签";
+export const STRICT_JSON_RETRY_INSTRUCTION =
+	"输出必须是纯 JSON 数组，不要任何散文或方括号标签；output ONLY the JSON array, nothing else";
 
 /**
  * Leading square-bracket tag token, e.g. "[source: sa8]", "[project: foo]",
@@ -83,12 +85,29 @@ export function stripBracketTagTokens(text: string): string {
 }
 
 /**
- * True when the output contains bracket-tag tokens ("[word: ...]") mimicking
- * the dispatch-tag style of the session data. Only meaningful when no valid
- * JSON array could be extracted.
+ * Short bracketed NON-JSON tokens: enumerated tags like "[A1]", "[B2]",
+ * "[note-3]" — no quotes, no braces, short body, so a real JSON array or
+ * object literal can never match. (2026-12-14 relapse shape.)
+ */
+const SHORT_BRACKET_TOKEN = /\[[^\[\]{}"'\n]{1,24}\]/;
+
+/**
+ * True when the output contains bracket-tag tokens ("[word: ...]", "[A1]")
+ * mimicking the dispatch-tag/enumeration style of the session data. Only
+ * meaningful when no valid JSON array could be extracted.
  */
 export function looksLikeTagProse(text: string): boolean {
-	return /\[[^\[\]{}]*:[^\[\]{}]*\]/.test(text);
+	return /\[[^\[\]{}]*:[^\[\]{}]*\]/.test(text) || SHORT_BRACKET_TOKEN.test(text);
+}
+
+/**
+ * Remove every short bracketed non-JSON token ([A1], [B2], [source: x] …)
+ * from the text. LAYER-5 FALLBACK ONLY: called after the primary extraction
+ * failed, so a valid JSON array (which would have parsed already) is never
+ * mangled — and quoted/braced bodies are excluded by the pattern itself.
+ */
+export function scrubShortBracketTokens(text: string): string {
+	return text.replace(new RegExp(SHORT_BRACKET_TOKEN.source, "g"), " ");
 }
 
 /** Parse-failure marker attached to errors from the JSON extraction stage. */
@@ -108,8 +127,9 @@ export function isParseFailure(err: unknown): boolean {
 
 /**
  * The self-describing degrade message for a tag-prose shaped output that
- * survived the strict retry — the next incident self-attributes.
+ * survived the strict retry — the next incident self-attributes
+ * (2026-12-14 format: no raw JSON.parse text ever reaches degradedReason).
  */
 export function tagProseDegradeMessage(): string {
-	return "non-json output (tag-prose shape), retried once, still invalid";
+	return "no-json-array: output was bracketed-tag prose, retried once, still invalid";
 }

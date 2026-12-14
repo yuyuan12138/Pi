@@ -395,12 +395,49 @@ describe("parseLlmClusters (layer 4: bracket-tag robustness, 2026-12-10 regressi
 			},
 		});
 		expect(stats.llmUsed).toBe(true);
-		expect(stats.degradedReason).toContain("non-json output (tag-prose shape), retried once, still invalid");
+		expect(stats.degradedReason).toContain("no-json-array: output was bracketed-tag prose, retried once, still invalid");
 		expect(stats.clusters).toBeGreaterThan(0); // rule fallback still delivered
 	});
 });
 
-describe("parseLlmClusters (trailing-junk robustness)", () => {
+	describe("layer 5: bracketed-tag enumeration relapse (2026-12-14)", () => {
+		const atoms = [atom("alpha claim"), atom("beta claim"), atom("gamma claim")];
+		const ATOMS = [
+			atom("The distiller writes atoms only after dedup and credential screening pass."),
+			atom("Distiller watermarks track per-file byte offsets so each delta is read once."),
+			atom("We prefer dispatching bounded coding tasks to clean-context subagents."),
+			atom("Never store credentials in the knowledge base; screening runs before any write."),
+		];
+		const RELAPSE = "[A1] clustering prose [B2] more prose, no JSON anywhere.";
+
+		it("parseLlmClusters on enumeration prose throws the self-describing error, never raw JSON.parse text", () => {
+			try {
+				parseLlmClusters(RELAPSE, atoms);
+				throw new Error("should have thrown");
+			} catch (e) {
+				expect((e as Error).message).toBe("no-json-array: output was bracketed-tag prose, retried once, still invalid");
+				expect((e as { parseFailure?: boolean }).parseFailure).toBe(true);
+			}
+		});
+
+		it("runConsolidation: relapse → one strict retry → degrade with self-describing reason, rules deliver, state still records", async () => {
+			const f = consolidateFixture(ATOMS);
+			const stats = await runConsolidation(f.deps, {
+				dryRun: false,
+				trigger: "test",
+				model: { id: "test" },
+				modelRegistry: {
+					hasConfiguredAuth: () => true,
+					streamSimple: fakeConsolidateStreamFactory({ mode: "enumeration-prose" }),
+				},
+			});
+			expect(stats.llmUsed).toBe(true);
+			expect(stats.degradedReason).toContain("no-json-array: output was bracketed-tag prose");
+			expect(stats.clusters).toBeGreaterThan(0); // rule fallback still delivered
+		});
+	});
+
+	describe("parseLlmClusters (trailing-junk robustness)", () => {
 	const atoms = [atom("alpha claim"), atom("beta claim"), atom("gamma claim")];
 	it("parses the first balanced array when the model emits prose after the JSON (regression: 'Unexpected non-whitespace character after JSON at position 57')", () => {
 		const out = parseLlmClusters(

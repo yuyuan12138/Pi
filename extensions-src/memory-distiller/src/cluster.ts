@@ -20,6 +20,7 @@ import {
 	isParseFailure,
 	looksLikeTagProse,
 	parseError,
+	scrubShortBracketTokens,
 	stripBracketTagTokens,
 	tagProseDegradeMessage,
 } from "./llm-json.js";
@@ -67,40 +68,49 @@ export interface RawClusterParse {
 }
 
 export function parseLlmClusters(text: string, atoms: Atom[]): ConceptCluster[] {
-	// Layer 4 (2026-12-10): strip bracket-tag tokens/fences before extraction —
-	// the model echoed "[project:<name>]" (a coordinator-guard placeholder
-	// present verbatim in session data) ahead of prose, and the balanced scan
-	// still handed the tag token to JSON.parse, surfacing its raw SyntaxError.
 	const tagProse = looksLikeTagProse(text);
-	const candidates = extractJsonArrayCandidates(stripBracketTagTokens(text));
-	if (candidates.length === 0) throw parseError("no JSON array in model output", tagProse);
-	// Parse each balanced candidate; use the first that yields at least one
-	// valid cluster, else the last parseable one, else throw the first error.
-	let parsed: unknown;
-	let parsedAny = false;
-	let firstError: unknown;
-	let fallback: ConceptCluster[] | undefined;
-	for (const slice of candidates) {
-		let value: unknown;
-		try {
-			value = JSON.parse(slice);
-		} catch (err) {
-			if (firstError === undefined) firstError = err;
-			continue;
+	const attempt = (slices: string[]): ConceptCluster[] | null => {
+		let parsed: unknown;
+		let parsedAny = false;
+		let firstError: unknown;
+		let fallback: ConceptCluster[] | undefined;
+		for (const slice of slices) {
+			try {
+				parsed = JSON.parse(slice);
+			} catch (err) {
+				if (firstError === undefined) firstError = err;
+				continue;
+			}
+			parsedAny = true;
+			if (!Array.isArray(parsed)) continue;
+			const clusters = validateClusters(parsed, atoms);
+			if (clusters.length > 0) return clusters;
+			if (fallback === undefined) fallback = clusters;
 		}
-		parsedAny = true;
-		if (!Array.isArray(value)) continue;
-		const clusters = validateClusters(value, atoms);
-		if (clusters.length > 0) return clusters;
-		if (fallback === undefined) fallback = clusters;
+		if (fallback !== undefined) return fallback;
+		if (!parsedAny) {
+			throw firstError instanceof Error
+				? parseError(firstError.message, tagProse)
+				: parseError("model output is not a JSON array", tagProse);
+		}
+		return [];
+	};
+	try {
+		const result = attempt(extractJsonArrayCandidates(stripBracketTagTokens(text)));
+		if (result) return result;
+	} catch {
+		// Layer 5 (2026-12-14): bracketed-tag enumeration with no JSON anywhere
+		// ([A1] … [B2] …) — scrub the tokens and re-extract before giving up.
 	}
-	if (fallback !== undefined) return fallback;
-	if (!parsedAny) {
-		throw firstError instanceof Error
-			? parseError(firstError.message, tagProse)
-			: parseError("model output is not a JSON array", tagProse);
+	const scrubbed = extractJsonArrayCandidates(stripBracketTagTokens(scrubShortBracketTokens(text)));
+	if (scrubbed.length > 0) {
+		const result = attempt(scrubbed);
+		if (result) return result;
 	}
-	return [];
+	throw parseError(
+		tagProse ? tagProseDegradeMessage() : "no JSON array in model output",
+		tagProse,
+	);
 }
 
 /** Validate a parsed cluster array: bounded titles, resolvable atom refs, honest contradictions. */

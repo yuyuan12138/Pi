@@ -22,6 +22,7 @@ import {
 	isParseFailure,
 	looksLikeTagProse,
 	parseError,
+	scrubShortBracketTokens,
 	stripBracketTagTokens,
 	tagProseDegradeMessage,
 } from "./llm-json.js";
@@ -104,29 +105,47 @@ export function buildBlocksText(candidates: Candidate[]): string {
  */
 export function parseLlmAtoms(text: string, candidates: Candidate[]): AtomDraft[] {
 	const tagProse = looksLikeTagProse(text);
-	const slices = extractJsonArrayCandidates(stripBracketTagTokens(text));
-	if (slices.length === 0) throw parseError("no JSON array in model output", tagProse);
-	let firstError: unknown;
-	let sawArray = false;
-	for (const slice of slices) {
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(slice);
-		} catch (err) {
-			if (firstError === undefined) firstError = err;
-			continue;
+	const attempt = (slices: string[]): AtomDraft[] | null => {
+		let firstError: unknown;
+		let sawArray = false;
+		for (const slice of slices) {
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(slice);
+			} catch (err) {
+				if (firstError === undefined) firstError = err;
+				continue;
+			}
+			if (!Array.isArray(parsed)) continue;
+			sawArray = true;
+			const drafts = validateAtomArray(parsed, candidates);
+			if (drafts.length > 0) return drafts;
 		}
-		if (!Array.isArray(parsed)) continue;
-		sawArray = true;
-		const drafts = validateAtomArray(parsed, candidates);
-		if (drafts.length > 0) return drafts;
+		if (!sawArray) {
+			throw firstError instanceof Error
+				? parseError(firstError.message, tagProse)
+				: parseError("model output is not an array", tagProse);
+		}
+		return [];
+	};
+	try {
+		const result = attempt(extractJsonArrayCandidates(stripBracketTagTokens(text)));
+		if (result) return result;
+	} catch {
+		// fall through to the layer-5 scrub: bracketed-tag enumeration with no
+		// JSON anywhere ([A1] … [B2] …) — strip the tokens and re-extract.
 	}
-	if (!sawArray) {
-		throw firstError instanceof Error
-			? parseError(firstError.message, tagProse)
-			: parseError("model output is not an array", tagProse);
+	const scrubbed = extractJsonArrayCandidates(stripBracketTagTokens(scrubShortBracketTokens(text)));
+	if (scrubbed.length > 0) {
+		const result = attempt(scrubbed);
+		if (result) return result;
 	}
-	return [];
+	// Final failure is ALWAYS self-describing — a raw JSON.parse message
+	// ("Unexpected token 'A', \"[A1]\"…") never reaches degradedReason.
+	throw parseError(
+		tagProse ? tagProseDegradeMessage() : "no JSON array in model output",
+		tagProse,
+	);
 }
 
 function validateAtomArray(parsed: unknown[], candidates: Candidate[]): AtomDraft[] {

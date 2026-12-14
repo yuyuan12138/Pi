@@ -41,13 +41,17 @@ export const GOOD_CONSOLIDATE_JSON = `[
 /** 2026-12-10 incident shape: the model echoed a coordinator-guard placeholder tag. */
 export const TAG_PROSE_CONSOLIDATE = "[project:<name>] coordinator-guard denial notes, no structured clusters follow.";
 
-export function fakeConsolidateStreamFactory(opts?: { mode?: "good" | "garbage" | "error" | "tag-prose" }) {
+/** 2026-12-14 relapse shape: short enumerated bracket tags, no colon, no JSON. */
+export const ENUMERATION_PROSE_CONSOLIDATE = "[A1] clustering prose [B2] more prose, no JSON anywhere.";
+
+export function fakeConsolidateStreamFactory(opts?: { mode?: "good" | "garbage" | "error" | "tag-prose" | "enumeration-prose" }) {
 	const mode = opts?.mode ?? "good";
 	return () => {
 		const stream = createAssistantMessageEventStream();
 		if (mode === "good") stream.end(message(GOOD_CONSOLIDATE_JSON));
 		else if (mode === "garbage") stream.end(message("I refuse to produce json"));
 		else if (mode === "tag-prose") stream.end(message(TAG_PROSE_CONSOLIDATE));
+		else if (mode === "enumeration-prose") stream.end(message(ENUMERATION_PROSE_CONSOLIDATE));
 		else stream.end(message(GOOD_CONSOLIDATE_JSON, "error"));
 		return stream;
 	};

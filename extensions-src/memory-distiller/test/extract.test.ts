@@ -101,6 +101,66 @@ describe("llmExtractAtoms (provider-neutral call via injected streamSimple)", ()
 		).rejects.toThrow(/no JSON array/);
 	});
 
+	describe("layer 5: bracketed-tag enumeration relapse (2026-12-14 regressions)", () => {
+		const RELAPSE = "[A1] some prose about atoms [B2] more prose, no JSON at all.";
+
+		it("(repro) [A1]-style enumeration with no JSON never surfaces a raw JSON.parse message", () => {
+			try {
+				parseLlmAtoms(RELAPSE, candidates);
+				throw new Error("should have thrown");
+			} catch (e) {
+				const msg = (e as Error).message;
+				expect(msg).toBe("no-json-array: output was bracketed-tag prose, retried once, still invalid");
+				expect(msg).not.toContain("Unexpected token");
+				expect((e as { tagProse?: boolean }).tagProse).toBe(true);
+			}
+		});
+
+		it("(a) scrub preserves a valid array: tag prefix + JSON with [1,2] sources parses", () => {
+			const one = [candidate("only text", ["solo-id"])];
+			const drafts = parseLlmAtoms(
+				`[A1] findings follow.\n[{"kind":"work_fact","claim":"Scrubbing never mangles real JSON arrays with numeric sources.","sources":[1]}]`,
+				one,
+			);
+			expect(drafts).toHaveLength(1);
+		});
+
+		it("(b) relapse output triggers exactly ONE strict retry; valid JSON on retry succeeds", async () => {
+			const seq = {
+				calls: 0,
+				prompts: [] as string[],
+				factory: (_m: unknown, ctx: { systemPrompt?: string }) => {
+					seq.prompts.push(ctx.systemPrompt ?? "");
+					const texts = [RELAPSE, VALID_LLM_JSON];
+					return fakeStream(texts[Math.min(seq.calls, texts.length - 1)]!)();
+				},
+			};
+			// wrap so calls increments after stream creation
+			const wrapped = (m: unknown, c: any, o: any) => {
+				const s = seq.factory(m, c);
+				seq.calls++;
+				void o;
+				return s;
+			};
+			const drafts = await llmExtractAtoms(candidates, {
+				model: {} as any,
+				streamSimple: wrapped as any,
+			});
+			expect(drafts).toHaveLength(2);
+			expect(seq.calls).toBe(2);
+			expect(seq.prompts[1]).toContain("output ONLY the JSON array");
+		});
+
+		it("(c) relapse on both attempts → self-describing degrade, never raw token message", async () => {
+			await expect(
+				llmExtractAtoms(candidates, {
+					model: {} as any,
+					streamSimple: fakeStream(RELAPSE) as any,
+				}),
+			).rejects.toThrow(/^no-json-array: output was bracketed-tag prose, retried once, still invalid$/);
+		});
+	});
+
 	describe("layer 4: bracket-tag robustness (2026-12-09 regressions)", () => {
 		const TAG_PROSE = "[source: sa8] source: sa8 session compaction observation\n[project: piagents] no structured atoms available here.";
 
@@ -143,13 +203,13 @@ describe("llmExtractAtoms (provider-neutral call via injected streamSimple)", ()
 					model: {} as any,
 					streamSimple: fakeStream(TAG_PROSE) as any,
 				}),
-			).rejects.toThrow(/non-json output \(tag-prose shape\), retried once, still invalid/);
+			).rejects.toThrow(/no-json-array: output was bracketed-tag prose, retried once, still invalid/);
 		});
 
 		it("parseLlmAtoms strips tag tokens; plain prose failure stays untagged", () => {
 			// Raw parse error at the parser level, but flagged as tag-prose;
 			// llmExtractAtoms converts it to the self-describing diagnostic.
-			expect(() => parseLlmAtoms(TAG_PROSE, candidates)).toThrow(/Unexpected token/);
+			expect(() => parseLlmAtoms(TAG_PROSE, candidates)).toThrow(/no-json-array: output was bracketed-tag prose/);
 			const err = (() => {
 				try {
 					parseLlmAtoms(TAG_PROSE, candidates);
