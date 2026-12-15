@@ -148,7 +148,7 @@ describe("llmExtractAtoms (provider-neutral call via injected streamSimple)", ()
 			});
 			expect(drafts).toHaveLength(2);
 			expect(seq.calls).toBe(2);
-			expect(seq.prompts[1]).toContain("output ONLY the JSON array");
+			expect(seq.prompts[1]).toContain("ONLY a JSON array");
 		});
 
 		it("(c) relapse on both attempts → self-describing degrade, never raw token message", async () => {
@@ -194,7 +194,7 @@ describe("llmExtractAtoms (provider-neutral call via injected streamSimple)", ()
 			});
 			expect(drafts).toHaveLength(2);
 			expect(calls).toBe(2);
-			expect(prompts[1]).toContain("输出必须是纯 JSON 数组");
+			expect(prompts[1]).toContain("ONLY a JSON array");
 		});
 
 		it("(c) retry also garbage → self-describing tag-prose diagnostic", async () => {

@@ -377,7 +377,7 @@ describe("parseLlmClusters (layer 4: bracket-tag robustness, 2026-12-10 regressi
 			modelRegistry: { hasConfiguredAuth: () => true, streamSimple: seq.factory as any },
 		});
 		expect(seq.callCount()).toBe(2); // exactly one strict retry
-		expect(seq.prompts[1]).toContain("输出必须是纯 JSON 数组");
+		expect(seq.prompts[1]).toContain("ONLY a JSON array");
 		expect(stats.llmUsed).toBe(true);
 		expect(stats.clusters).toBe(2);
 		expect(stats.degradedReason).toBeNull();

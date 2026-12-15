@@ -56,10 +56,14 @@ export function extractJsonArrayCandidates(text: string): string[] {
 /**
  * Strict instruction appended to the retry call when the first attempt
  * produced no parseable JSON array (2026-12-14 relapse: append the explicit
- * English nudge too — the model ignored prose-level instructions entirely).
+ * English nudge too — the model ignored prose-level instructions entirely;
+ * 2026-12-14 third relapse: additionally forbid echoing the INPUT-side
+ * TAG-TOKENS and include one inline positive example of the expected shape —
+ * the model kept mimicking the dispatch-brief bracket tags it was shown).
  */
 export const STRICT_JSON_RETRY_INSTRUCTION =
-	"输出必须是纯 JSON 数组，不要任何散文或方括号标签；output ONLY the JSON array, nothing else";
+	"重要：你的整个回复必须且只能是一个 JSON 数组，不要任何散文、代码围栏或方括号标签——绝不要回显输入里出现的形如 [project: x]、[role: coder]、[source: sa8] 的方括号元数据标签，它们是元数据不是输出格式。正例（期望的唯一形状）：由 {\"kind\":\"decision\",\"claim\":\"...\",\"evidence\":\"...\",\"sources\":[1]} 这样的对象组成的数组。\n" +
+	"IMPORTANT: the ENTIRE output must be ONLY a JSON array — no prose, no code fences, and NEVER echo square-bracket metadata tags like [project: x] or [source: sa8] seen in the input. Positive example of the exact expected shape: [{\"kind\":\"decision\",\"claim\":\"...\",\"evidence\":\"...\",\"sources\":[1]}]";
 
 /**
  * Leading square-bracket tag token, e.g. "[source: sa8]", "[project: foo]",

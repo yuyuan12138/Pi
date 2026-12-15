@@ -17,7 +17,7 @@ import path from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { DistillerState, type LastRunSummary } from "./state.js";
 import { scanSessionDeltas } from "./scan.js";
-import { isGuardDenialNoise } from "./noise.js";
+import { isGuardDenialNoise, scrubInputTagTokens } from "./noise.js";
 import {
 	DEFAULT_LLM_TIMEOUT_MS,
 	bindStreamSimple,
@@ -121,7 +121,13 @@ export async function runDistillation(
 	// must never reach the LLM — it echoes the bracket-tag prose verbatim and
 	// every run degrades on unparsable output. Dropped BEFORE any model call;
 	// the dropped count lands in lastRun diagnostics (filteredNoise).
-	const candidates = scan.candidates.filter((c) => !isGuardDenialNoise(c.text));
+	const candidates = scan.candidates
+		.filter((c) => !isGuardDenialNoise(c.text))
+		// Third-round input-side fix (2026-12-14): coordinator dispatch briefs
+		// carry literal TAG-TOKENS ("[project: x]", "[role: coder]") that the
+		// LLM mimics instead of emitting JSON. Metadata is not content —
+		// rewrite the tokens to bracket-free form BEFORE any model call.
+		.map((c) => ({ ...c, text: scrubInputTagTokens(c.text) }));
 	stats.filteredNoise = scan.candidates.length - candidates.length;
 
 	const commitWatermarks = () => {
