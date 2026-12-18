@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, MessageEndEvent, MessageStartEvent, MessageUpdateEvent } from "@earendil-works/pi-coding-agent";
 import { createBridgeServer, type BridgeServer } from "./server.ts";
+import { SubagentScanner } from "./state.ts";
 import { StreamBuffer } from "./stream.ts";
 import { readMemoryLayer, readGuardPanel, readBudgetDeep, readSystemHealth } from "./overview-data.ts";
 import { readPaperbotPanel } from "./paperbot-data.ts";
 import { readDeepReplayPanel } from "./deepreplay-data.ts";
+import { buildInboxSnapshot } from "./inbox-data.ts";
 import type { ProjectUsageRollup } from "../../pi-usage-log/project-usage.ts";
 
 /** Which surface POST /message routed to (drives the delivery decision). */
@@ -176,6 +178,9 @@ export default function webBridge(pi: ExtensionAPI) {
   // real state and the stale flag merely degrades to the previous behavior.
   const stream = new StreamBuffer();
   let streaming = false;
+  // SA Inbox shares the same subagents dir; its own scanner keeps an mtime+size
+  // cache so idle dirs cost one stat per poll (same posture as /state's).
+  const inboxScanner = new SubagentScanner();
   const bridgeStartedAt = Date.now(); // bridge-process uptime for the system strip
   pi.on("agent_start", () => { streaming = true; stream.reset(); });
   pi.on("agent_settled", () => { streaming = false; stream.settle(); });
@@ -232,6 +237,8 @@ export default function webBridge(pi: ExtensionAPI) {
       paperbotPanel: () => readPaperbotPanel(),
       deepreplayHtml: () => readFileSync(new URL("./deepreplay.html", import.meta.url), "utf8"),
       deepreplayPanel: () => readDeepReplayPanel(),
+      inboxHtml: () => readFileSync(new URL("./inbox.html", import.meta.url), "utf8"),
+      inboxPanel: () => buildInboxSnapshot(subagentsDir(), inboxScanner),
       stream: () => stream.snapshot(),
       usage7d: createUsage7dSource(log),
       log,

@@ -74,6 +74,12 @@ export interface BridgeDeps {
    *  (src/deepreplay-data.ts) over <paperbot>/data/intraday_deep + the
    *  ~6-month fallback md. Same contract: never 500, unwired -> { ok:false, note }. */
   deepreplayPanel?: () => unknown;
+  /** SA Inbox triage snapshot for GET /inbox: fail-open reader
+   *  (src/inbox-data.ts) over the subagents dir (reuses SubagentScanner).
+   *  Same contract: never 500, unwired -> { ok:false, note }. */
+  inboxPanel?: () => unknown;
+  /** SA Inbox panel page, served at GET /inbox.html (absent dep -> 404). */
+  inboxHtml?: () => string;
   /** Live in-flight assistant snapshot for GET /stream (defaults to a neutral idle snapshot). */
   stream?: () => StreamSnapshot;
   /** Coordinator projects snapshot for GET /projects (defaults to reading the real coordinator DB read-only). */
@@ -274,6 +280,23 @@ export function createBridgeServer(deps: BridgeDeps): BridgeServer {
     }
     if (method === "GET" && path === "/deepreplay.html") {
       const html = deps.deepreplayHtml?.();
+      if (html === undefined) return sendJson(res, 404, { ok: false, error: "not found" });
+      return sendText(res, 200, html, "text/html; charset=utf-8");
+    }
+    // SA Inbox triage panel (additive, read-only, fail-open): /inbox is the
+    // JSON snapshot (same /projects catch-all pattern — never 500),
+    // /inbox.html the live-served page (absent dep -> 404).
+    if (method === "GET" && path === "/inbox") {
+      if (!deps.inboxPanel) return sendJson(res, 200, { ok: false, generatedAt: new Date().toISOString(), note: "inbox panel source not wired" });
+      try {
+        return sendJson(res, 200, deps.inboxPanel());
+      } catch (e) {
+        log(`inbox panel read failed: ${(e as Error).message}`);
+        return sendJson(res, 200, { ok: false, generatedAt: new Date().toISOString(), note: `inbox read failed (${(e as Error).message})` });
+      }
+    }
+    if (method === "GET" && path === "/inbox.html") {
+      const html = deps.inboxHtml?.();
       if (html === undefined) return sendJson(res, 404, { ok: false, error: "not found" });
       return sendText(res, 200, html, "text/html; charset=utf-8");
     }

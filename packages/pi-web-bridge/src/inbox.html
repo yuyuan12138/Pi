@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>SA Inbox</title>
+<style>
+  /* ================================================================
+     SA Inbox — triage panel. Same instrument design language as
+     overview.html (hairlines, one live signal color, mono data).
+     ================================================================ */
+  :root {
+    --bg: #07080a; --raise: rgba(255,255,255,.024); --raise-2: rgba(255,255,255,.05);
+    --glass: rgba(13,15,18,.78);
+    --line: rgba(255,255,255,.085); --line-2: rgba(255,255,255,.045);
+    --t0: #e9ebee; --t1: #9aa1a8; --t2: #7e858d; --t3: #4d535a;
+    --sig: #46e0a3; --sig-dim: rgba(70,224,163,.42); --sig-glow: 0 0 10px 0 rgba(70,224,163,.45);
+    --warn: #e6b45a; --err: #e5726b;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
+    --sa-t: env(safe-area-inset-top, 0px); --sa-b: env(safe-area-inset-bottom, 0px);
+    --tb-full: calc(48px + var(--sa-t));
+    --ease: cubic-bezier(.2,.7,.2,1);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  @supports (height: 100dvh) { html, body { height: 100dvh; } }
+  body { display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--t0);
+    font: 14px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background: radial-gradient(rgba(255,255,255,.03) 1px, transparent 1.1px); background-size: 22px 22px; }
+  .mono { font-family: var(--mono); }
+  .plate { font-family: var(--mono); font-size: 9.5px; font-weight: 600; letter-spacing: .17em;
+    text-transform: uppercase; color: var(--t2); }
+  button, input, select { touch-action: manipulation; font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: pointer; }
+  :focus-visible { outline: 1px solid var(--sig-dim); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.09); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+
+  #topbar { height: 48px; height: var(--tb-full); flex: none; display: flex; align-items: center; gap: 12px;
+    padding: 0 20px 0 24px; padding-top: var(--sa-t); border-bottom: 1px solid var(--line); position: relative; z-index: 60;
+    background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+  .wordmark { font-family: var(--mono); font-size: 10.5px; font-weight: 600; letter-spacing: .3em;
+    text-transform: uppercase; white-space: nowrap; color: var(--t0); text-decoration: none; }
+  #pagenav { display: flex; gap: 2px; flex: none; border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .navtab { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; color: var(--t2);
+    text-decoration: none; padding: 3px 9px; border-radius: 5px; white-space: nowrap; }
+  .navtab:hover { color: var(--t0); }
+  .navtab.on { color: var(--t0); background: var(--raise-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+  @media (max-width: 639px) { .navtab span { display: none; } .navtab::after { content: attr(data-short); } .wordmark { display: none; } }
+  .flex-spacer { flex: 1; }
+  #updated { font-family: var(--mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--t3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bridge { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 10px;
+    letter-spacing: .14em; text-transform: uppercase; color: var(--t2); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--t3); }
+  .dot.on { background: var(--sig); box-shadow: var(--sig-glow); }
+  .dot.off { background: var(--err); }
+
+  /* ---------- filter strip ---------- */
+  #filters { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 24px; border-bottom: 1px solid var(--line-2); z-index: 30; background: var(--glass); }
+  #filters select, #filters input[type="search"] {
+    background: var(--raise); border: 1px solid var(--line); border-radius: 6px; color: var(--t0);
+    font-family: var(--mono); font-size: 11.5px; padding: 4px 8px; }
+  #filters input[type="search"] { min-width: 150px; flex: 0 1 220px; }
+  #filters select:focus, #filters input:focus { border-color: var(--sig-dim); outline: none; }
+  .toolbtn { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; color: var(--t2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+  .toolbtn:hover { color: var(--t0); border-color: var(--line-2); background: var(--raise-2); }
+  #unread-note { font-family: var(--mono); font-size: 10px; color: var(--sig); letter-spacing: .08em; }
+
+  /* ---------- table ---------- */
+  main { flex: 1; overflow: auto; padding: 0 24px calc(24px + var(--sa-b)); z-index: 10; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  thead th { position: sticky; top: 0; background: var(--bg); text-align: left; padding: 10px 10px 6px;
+    border-bottom: 1px solid var(--line); z-index: 5; }
+  tbody td { padding: 8px 10px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+  tbody tr.row { cursor: pointer; }
+  tbody tr.row:hover { background: var(--raise); }
+  tbody tr.row.unread td { background: rgba(70,224,163,.045); }
+  tbody tr.row.unread .digest, tbody tr.row.unread .did { font-weight: 700; color: var(--t0); }
+  tbody tr.row.open { background: var(--raise-2); }
+  .did { font-family: var(--mono); font-size: 12px; color: var(--t1); white-space: nowrap; }
+  .did .depth { color: var(--t3); font-size: 10px; }
+  .digest { color: var(--t1); max-width: 520px; overflow-wrap: break-word; }
+  .st { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+  .st .dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+  .st.running { color: var(--sig); } .st.blocked { color: var(--warn); } .st.done { color: var(--t3); }
+  .st.stale { color: var(--err); }
+  .cell-time { font-family: var(--mono); font-size: 10.5px; color: var(--t2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pbadge { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10px;
+    border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px; color: var(--t1); white-space: nowrap; }
+  .pbadge i { width: 7px; height: 7px; border-radius: 2px; background: var(--t3); }
+  .pbadge.unattributed { color: var(--t3); border-style: dashed; }
+  .newdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--sig);
+    box-shadow: var(--sig-glow); margin-left: 6px; vertical-align: 1px; }
+  #empty { padding: 40px 0; text-align: center; color: var(--t2); font-family: var(--mono); font-size: 11.5px; }
+  @media (max-width: 719px) { .col-time, .col-proj { display: none; } .digest { max-width: none; } main { padding: 0 10px calc(20px + var(--sa-b)); } #filters { padding: 8px 10px; } }
+
+  /* ---------- slide-in detail ---------- */
+  #detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, 100%); z-index: 100;
+    background: #0b0d10; border-left: 1px solid var(--line); box-shadow: -18px 0 48px rgba(0,0,0,.5);
+    transform: translateX(102%); transition: transform .28s var(--ease); display: flex; flex-direction: column; }
+  #detail.open { transform: translateX(0); }
+  @media (prefers-reduced-motion: reduce) { #detail { transition: none; } * { animation: none !important; } }
+  #detail-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+    border-bottom: 1px solid var(--line); background: var(--glass); }
+  #detail-title { font-family: var(--mono); font-size: 12.5px; color: var(--t0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #detail-close { font-family: var(--mono); font-size: 14px; color: var(--t2); border: 1px solid var(--line);
+    border-radius: 6px; width: 28px; height: 28px; flex: none; }
+  #detail-close:hover { color: var(--t0); }
+  #detail-body { flex: 1; overflow: auto; padding: 14px 18px calc(24px + var(--sa-b)); }
+  .d-sec { margin-bottom: 18px; }
+  .d-sec > .plate { display: block; margin-bottom: 8px; }
+  .d-meta { font-family: var(--mono); font-size: 11px; color: var(--t2); display: flex; gap: 14px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  #detail-result { font: 12px/1.65 var(--mono); color: var(--t0); white-space: pre-wrap; overflow-wrap: break-word;
+    background: var(--raise); border: 1px solid var(--line-2); border-radius: 8px; padding: 12px 14px; }
+  #detail-result h1, #detail-result h2, #detail-result h3 { font-size: 12.5px; color: var(--t0); margin: 10px 0 4px; }
+  #detail-result p { margin: 6px 0; }
+  #detail-result code { background: var(--raise-2); border-radius: 3px; padding: 0 4px; }
+  #detail-log { font: 11px/1.6 var(--mono); color: var(--t1); }
+  .log-line { padding: 3px 0; border-bottom: 1px solid var(--line-2); overflow-wrap: break-word; }
+  .log-line .lk { color: var(--t3); text-transform: uppercase; font-size: 9.5px; letter-spacing: .1em; margin-right: 8px; }
+  .log-line.report .lk { color: var(--warn); }
+  .log-line.assistant .lk { color: var(--sig); }
+  .log-line.tool .lk { color: var(--t2); }
+  .d-note { color: var(--t2); font-family: var(--mono); font-size: 10.5px; }
+</style>
+</head>
+<body>
+<header id="topbar">
+  <a class="wordmark" href="index.html">SA Inbox</a>
+  <nav id="pagenav" aria-label="Pages">
+    <a class="navtab" href="index.html" data-short="Control"><span>Mission Control</span></a>
+    <a class="navtab" href="overview.html" data-short="Overview"><span>Overview</span></a>
+    <a class="navtab" href="paperbot.html" data-short="Paper"><span>Paperbot</span></a>
+    <a class="navtab on" href="inbox.html" data-short="Inbox" aria-current="page"><span>SA Inbox</span></a>
+  </nav>
+  <span class="flex-spacer"></span>
+  <span id="updated">&mdash;</span>
+  <span class="bridge"><span class="dot" id="bridge-dot"></span><span id="bridge-status" class="mono">connecting</span></span>
+</header>
+
+<div id="filters">
+  <select id="f-status" aria-label="Filter by status">
+    <option value="all">status: all</option>
+    <option value="running">status: running</option>
+    <option value="blocked">status: blocked</option>
+    <option value="done">status: done</option>
+  </select>
+  <select id="f-proj" aria-label="Filter by project"><option value="all">project: all</option></select>
+  <input type="search" id="f-text" placeholder="search id / digest" aria-label="Search">
+  <span id="unread-note"></span>
+  <span class="flex-spacer"></span>
+  <button class="toolbtn" id="mark-all" type="button">mark all read</button>
+</div>
+
+<main id="grid">
+  <table aria-label="Subagent inbox">
+    <thead><tr>
+      <th class="plate">id</th>
+      <th class="plate col-proj">project</th>
+      <th class="plate">status</th>
+      <th class="plate col-time">activity</th>
+      <th class="plate">digest</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div id="empty" hidden>no subagents match</div>
+</main>
+
+<aside id="detail" aria-label="Subagent detail">
+  <div id="detail-head">
+    <span id="detail-title" class="mono">&mdash;</span>
+    <span class="flex-spacer"></span>
+    <button id="detail-close" type="button" title="close">&times;</button>
+  </div>
+  <div id="detail-body">
+    <div class="d-sec"><span class="plate">Meta</span><div class="d-meta" id="detail-meta"></div></div>
+    <div class="d-sec"><span class="plate">Result</span><div id="detail-result" class="d-note">no result yet</div></div>
+    <div class="d-sec"><span class="plate">Event tail</span><div id="detail-log" class="d-note">loading&hellip;</div></div>
+  </div>
+</aside>
+
+<script>
+"use strict";
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  };
+
+  // ---------- shared state ----------
+  const S = {
+    snap: null,          // GET /inbox payload
+    projects: null,      // GET /projects payload (attribution registry)
+    cursor: {},          // per-dir unread cursors (localStorage)
+    openId: null,        // detail slide-in target
+    logCursor: null,     // inclusive sub-log cursor (offset >= after semantics)
+    logReset: false,
+    down: false,
+  };
+
+  const CURSOR_KEY = "pi-inbox-cursors";
+  try { S.cursor = JSON.parse(localStorage.getItem(CURSOR_KEY) || "{}") ?? {}; } catch { S.cursor = {}; }
+  function saveCursors() {
+    try { localStorage.setItem(CURSOR_KEY, JSON.stringify(S.cursor)); } catch { /* privacy mode: session-only */ }
+  }
+
+  // Relative fetch paths (sub-path safe, same convention as overview.html).
+  async function api(path) {
+    const r = await fetch(path.replace(/^\/+/, ""));
+    let body = null;
+    try { body = await r.json(); } catch { /* empty body */ }
+    return { ok: r.ok, body };
+  }
+  function withInFlight(fn) {
+    let busy = false;
+    return async (...args) => {
+      if (busy) return;
+      busy = true;
+      try { await fn(...args); } finally { busy = false; }
+    };
+  }
+
+  // ---------- formatting (overview.html ports) ----------
+  function relTime(ts) {
+    if (!ts) return "";
+    const s = Math.max(0, (Date.now() - ts) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  }
+  function fmtTokens(n) {
+    if (!Number.isFinite(n) || n <= 0) return "0";
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + "k";
+    return String(Math.round(n));
+  }
+  function fmtCostUsd(n) { return Number.isFinite(n) && n > 0 ? "$" + (n >= 0.01 ? n.toFixed(2) : n.toFixed(4)) : "$0"; }
+  function firstLine(s, n = 200) {
+    const t = String(s ?? "").split("\n")[0].replace(/\s+/g, " ").trim();
+    return t ? (t.length > n ? t.slice(0, n - 1) + "\u2026" : t) : "";
+  }
+
+  // ---------- project attribution (overview.html projectOf port: same
+  // evidence chain, no guessing beyond it) ----------
+  function textMatches(text, alias) {
+    if (!text || !alias) return false;
+    if (!/[a-z0-9]/i.test(alias)) return text.includes(alias.toLowerCase());
+    const esc = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, "i").test(text);
+  }
+  function dirBase(name) { return String(name ?? "").replace(/-([0-9a-z]{4})$/, ""); }
+  function registry() { return Array.isArray(S.projects?.projects) ? S.projects.projects : []; }
+  function sessionTopicProject(name) {
+    const s = dirBase(String(name ?? "").trim());
+    const m = /^(.+?)-(?:x)?\d+$/.exec(s);
+    if (!m) return null;
+    const topic = m[1].toLowerCase();
+    if (topic.length < 3) return null;
+    let best = null;
+    for (const p of registry()) {
+      for (const a of Array.isArray(p?.aliases) ? p.aliases : []) {
+        const al = String(a).toLowerCase();
+        if (al.length < 3 || !topic.startsWith(al)) continue;
+        if (!best || al.length > best[0].length) best = [al, String(p.id)];
+      }
+    }
+    return best ? best[1] : null;
+  }
+  function projectOf(row) {
+    if (typeof row?.project === "string" && row.project.trim()) return row.project.trim();
+    const label = String(row?.label ?? "");
+    const low = label.toLowerCase();
+    const tag = /\[project:([^\]]+)\]/i.exec(label);
+    if (tag) {
+      const name = tag[1].trim().toLowerCase();
+      for (const p of registry()) {
+        if (String(p.id).toLowerCase() === name) return String(p.id);
+        if ((Array.isArray(p?.aliases) ? p.aliases : []).some((a) => String(a).toLowerCase() === name)) return String(p.id);
+      }
+    }
+    const sess = typeof row?.session === "string" && row.session.trim() ? row.session.trim() : null;
+    if (sess && sess.includes("@")) {
+      const right = sess.split("@")[1] ?? "";
+      const regIds = new Set(registry().map((p) => String(p.id)));
+      for (const cand of [right.trim(), right.split(".")[0].trim()]) {
+        if (cand && regIds.has(cand)) return cand;
+      }
+    }
+    const topic = sessionTopicProject(sess) ?? sessionTopicProject(String(row?.id ?? ""));
+    if (topic) return topic;
+    const hits = new Set();
+    for (const p of registry()) {
+      const aliased = (Array.isArray(p?.aliases) ? p.aliases : []).some((a) => textMatches(low, String(a)));
+      if ((p?.root && low.includes(String(p.root).toLowerCase())) || aliased) hits.add(String(p.id));
+    }
+    return hits.size === 1 ? [...hits][0] : null;
+  }
+  function projectHue(name) {
+    let h = 0;
+    const s = String(name ?? "");
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    h %= 360;
+    if (h >= 130 && h <= 185) h = (h + 75) % 360;
+    return h;
+  }
+  function pbadge(projectId) {
+    const b = el("span", "pbadge" + (projectId ? "" : " unattributed"));
+    const i = el("i");
+    if (projectId) i.style.background = `hsl(${projectHue(projectId)} 55% 60%)`;
+    const known = registry().find((p) => String(p.id) === projectId);
+    b.append(i, el("span", null, projectId ? (known?.displayName || projectId) : "unattr"));
+    if (projectId) b.title = projectId;
+    return b;
+  }
+
+  // ---------- unread helpers ----------
+  function isUnread(row) {
+    const cur = S.cursor[row.id];
+    if (cur === undefined || cur === null || cur === "") return false; // first sight = baseline
+    return cur !== row.cursorValue;
+  }
+  function markRead(id) {
+    const row = (S.snap?.rows ?? []).find((r) => r.id === id);
+    if (!row) return;
+    S.cursor[id] = row.cursorValue;
+    saveCursors();
+  }
+  function unreadCount(rows) { return rows.filter(isUnread).length; }
+
+  // ---------- filters ----------
+  const F = { status: "all", proj: "all", text: "" };
+  function passes(row) {
+    if (F.status !== "all" && row.status !== F.status) return false;
+    if (F.proj !== "all" && (projectOf(row) ?? "") !== F.proj) return false;
+    if (F.text) {
+      const hay = `${row.id} ${row.display ?? ""} ${row.digest} ${row.label ?? ""}`.toLowerCase();
+      if (!hay.includes(F.text)) return false;
+    }
+    return true;
+  }
+  function refreshProjectFilter() {
+    const sel = $("#f-proj");
+    const ids = new Set();
+    for (const r of S.snap?.rows ?? []) { const p = projectOf(r); if (p) ids.add(p); }
+    const cur = sel.value;
+    sel.textContent = "";
+    const all = el("option", null, "project: all"); all.value = "all"; sel.append(all);
+    for (const id of [...ids].sort()) {
+      const o = el("option", null, id); o.value = id; sel.append(o);
+    }
+    sel.value = ids.has(cur) || cur === "all" ? cur : "all";
+  }
+
+  // ---------- table render ----------
+  function statusCell(row) {
+    const s = el("span", `st ${row.status}`);
+    const d = el("span", "dot " + (row.status === "running" ? "running" : row.status === "blocked" ? "blocked" : ""));
+    s.append(d, el("span", null, row.status));
+    return s;
+  }
+  function renderRows() {
+    const rows = S.snap?.rows ?? [];
+    const tbody = $("#rows");
+    tbody.textContent = "";
+    const view = rows.filter(passes);
+    $("#empty").hidden = view.length > 0;
+    let shownUnread = 0;
+    for (const row of view) {
+      const unread = isUnread(row);
+      if (unread) shownUnread++;
+      const tr = el("tr", "row" + (unread ? " unread" : "") + (row.id === S.openId ? " open" : ""));
+      tr.dataset.id = row.id;
+      const tdId = el("td");
+      const did = el("span", "did", row.display);
+      if (row.session === null && /^\d+$/.test(row.id) === false && row.id !== row.display) did.title = row.id;
+      if (unread) did.append(el("span", "newdot"));
+      tdId.append(did);
+      if (row.label && row.label !== row.digest) {
+        tdId.append(el("div", "cell-time", firstLine(row.label, 90)));
+      }
+      tr.append(tdId);
+      const tdProj = el("td", "col-proj");
+      tdProj.append(pbadge(projectOf(row)));
+      tr.append(tdProj);
+      const tdSt = el("td");
+      tdSt.append(statusCell(row));
+      tr.append(tdSt);
+      tr.append(el("td", "cell-time col-time", relTime(row.lastActivity)));
+      tr.append(el("td", "digest", row.digest || "\u2014"));
+      tr.addEventListener("click", () => openDetail(row.id));
+      tbody.append(tr);
+    }
+    $("#unread-note").textContent = shownUnread ? `${shownUnread} new` : "";
+  }
+
+  // ---------- detail slide-in ----------
+  // Escape-first markdown-lite: DOM built via createElement/textContent ONLY
+  // (untrusted text never becomes markup — same invariant the other panels are tested on).
+  function renderResult(container, md) {
+    container.textContent = "";
+    container.classList.remove("d-note");
+    for (const block of String(md ?? "").split(/\n{2,}/)) {
+      const text = block.replace(/\s+$/, "");
+      if (!text.trim()) continue;
+      const h = /^(#{1,6})\s+(.*)$/.exec(text);
+      if (h && !block.includes("\n")) {
+        container.append(el(`h${Math.min(3, h[1].length)}`, null, h[2]));
+        continue;
+      }
+      if (/^\s*[-*]\s+/m.test(block) && block.split("\n").every((l) => !l.trim() || /^\s*[-*]\s+/.test(l))) {
+        const ul = el("ul");
+        for (const line of block.split("\n")) {
+          const t = line.trim();
+          if (t) ul.append(el("li", null, t.replace(/^\s*[-*]\s+/, "")));
+        }
+        container.append(ul);
+        continue;
+      }
+      const p = el("p");
+      // `code` spans rendered as <code> with textContent (still escape-first)
+      const parts = text.split(/(`[^`]+`)/);
+      for (const part of parts) {
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 1) p.append(el("code", null, part.slice(1, -1)));
+        else if (part) p.append(document.createTextNode(part));
+      }
+      container.append(p);
+    }
+  }
+  function logLine(line) {
+    const d = el("div", `log-line ${line.kind}`);
+    d.append(el("span", "lk", line.name || line.kind));
+    d.append(el("span", null, firstLine(line.text, 400)));
+    return d;
+  }
+  async function openDetail(id) {
+    const row = (S.snap?.rows ?? []).find((r) => r.id === id);
+    if (!row) return;
+    S.openId = id;
+    markRead(id);
+    renderRows();
+    $("#detail-title").textContent = row.display;
+    const meta = $("#detail-meta");
+    meta.textContent = "";
+    meta.append(
+      el("span", null, `status ${row.status}`),
+      el("span", null, `activity ${relTime(row.lastActivity)}`),
+      row.usage ? el("span", null, `${fmtTokens(row.usage.totalTokens)} tok · ${fmtCostUsd(row.usage.costTotal)} · ${row.usage.toolCalls} tools`) : el("span", null, "usage warming…"),
+    );
+    // First poll: fetch tail + result.md in one shot (existing /sub-log).
+    const r = await api(`sub-log?id=${encodeURIComponent(id)}`);
+    if (!r.ok || !r.body || r.body.id !== id) {
+      $("#detail-result").textContent = "unavailable";
+      $("#detail-result").classList.add("d-note");
+      return;
+    }
+    S.logCursor = r.body.cursor;
+    S.logReset = r.body.reset;
+    const logBox = $("#detail-log");
+    logBox.textContent = "";
+    logBox.classList.remove("d-note");
+    if (r.body.result) renderResult($("#detail-result"), r.body.result);
+    else {
+      const nr = $("#detail-result");
+      nr.textContent = "no result yet — still working";
+      nr.classList.add("d-note");
+    }
+    if (!r.body.lines.length) logBox.append(el("span", "d-note", "no parsed events"));
+    for (const line of r.body.lines) logBox.append(logLine(line));
+    const st = r.body.stats;
+    if (st) meta.append(el("span", null, `${st.framesWithUsage ?? "?"} usage frames`));
+    $("#detail").classList.add("open");
+  }
+  function closeDetail() {
+    S.openId = null;
+    $("#detail").classList.remove("open");
+    renderRows();
+  }
+  // Incremental event-tail fetch for the OPEN detail (inclusive cursor: the
+  // server returns lines with offset >= after; cursor = next byte offset).
+  const pollDetailLog = withInFlight(async () => {
+    if (!S.openId) return;
+    const r = await api(`sub-log?id=${encodeURIComponent(S.openId)}&after=${S.logCursor ?? 0}`);
+    if (!r.ok || !r.body || r.body.id !== S.openId) return;
+    if (r.body.reset && !S.logReset) { await openDetail(S.openId); return; } // log truncated: full resync
+    S.logCursor = r.body.cursor;
+    S.logReset = r.body.reset;
+    const logBox = $("#detail-log");
+    if (r.body.lines.length) {
+      const note = logBox.querySelector(".d-note");
+      if (note) note.remove();
+      for (const line of r.body.lines) logBox.append(logLine(line));
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+    if (r.body.result) renderResult($("#detail-result"), r.body.result);
+  });
+
+  // ---------- polling (same posture as overview.html) ----------
+  const refresh = withInFlight(async () => {
+    const [inbox, projects] = await Promise.all([api("inbox"), api("projects")]);
+    S.down = !inbox.ok;
+    if (projects.ok && projects.body) S.projects = projects.body;
+    if (inbox.ok && inbox.body?.ok && Array.isArray(inbox.body.rows)) {
+      S.snap = inbox.body;
+      // Rows that vanished from the scan (dir deleted) drop their cursors.
+      const live = new Set(S.snap.rows.map((r) => r.id));
+      for (const id of Object.keys(S.cursor)) if (!live.has(id)) delete S.cursor[id];
+      refreshProjectFilter();
+      renderRows();
+      $("#updated").textContent = `updated ${new Date().toLocaleTimeString()}`;
+    }
+    const dot = $("#bridge-dot");
+    dot.className = "dot " + (S.down ? "off" : "on");
+    $("#bridge-status").textContent = S.down ? "bridge down" : "live";
+  });
+  const tick = withInFlight(async () => {
+    if (S.openId) await pollDetailLog();
+    await refresh();
+  });
+
+  // ---------- wiring ----------
+  $("#f-status").addEventListener("change", (e) => { F.status = e.target.value; renderRows(); });
+  $("#f-proj").addEventListener("change", (e) => { F.proj = e.target.value; renderRows(); });
+  $("#f-text").addEventListener("input", (e) => { F.text = e.target.value.trim().toLowerCase(); renderRows(); });
+  $("#mark-all").addEventListener("click", () => {
+    for (const row of S.snap?.rows ?? []) S.cursor[row.id] = row.cursorValue;
+    saveCursors();
+    renderRows();
+  });
+  $("#detail-close").addEventListener("click", closeDetail);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDetail(); });
+
+  refresh();
+  let timer = setInterval(tick, 4000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { refresh(); clearInterval(timer); timer = setInterval(tick, 4000); }
+  });
+})();
+</script>
+</body>
+</html>
