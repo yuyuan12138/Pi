@@ -40,6 +40,45 @@ function fileStamp(): string {
   return new Date().toISOString().replace(/:/g, "");
 }
 
+/**
+ * Content type for GET /file/<id> by extension. Recognized viewable types
+ * (pdf / text / images) get real MIME types so browsers can render them
+ * inline; anything else stays application/octet-stream (download).
+ */
+const FILE_CONTENT_TYPES: Array<[RegExp, string]> = [
+  [/\.pdf$/i, "application/pdf"],
+  [/\.(txt|md)$/i, "text/plain; charset=utf-8"],
+  [/\.png$/i, "image/png"],
+  [/\.(jpe?g)$/i, "image/jpeg"],
+  [/\.gif$/i, "image/gif"],
+  [/\.webp$/i, "image/webp"],
+];
+
+/** Extension → content type for /file/ serving (exported for tests). */
+export function fileContentType(name: string): string {
+  for (const [re, type] of FILE_CONTENT_TYPES) {
+    if (re.test(name)) return type;
+  }
+  return "application/octet-stream";
+}
+
+export function fileDisposition(name: string): "inline" | "attachment" {
+  return fileContentType(name) === "application/octet-stream" ? "attachment" : "inline";
+}
+
+/**
+ * Content-Disposition value for /file/ serving. ASCII names go in the plain
+ * quoted filename=; non-ASCII names (e.g. Chinese) get an ASCII fallback plus
+ * an RFC 5987 filename*=UTF-8''... parameter — a raw non-ASCII header value
+ * makes Node throw ERR_INVALID_CHAR and the route 500.
+ */
+export function fileDispositionHeader(name: string, disposition: "inline" | "attachment"): string {
+  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "") || "file";
+  if (ascii === name) return `${disposition}; filename="${ascii}"`;
+  const encoded = encodeURIComponent(name).replace(/'/g, "%27");
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
 export interface BridgeDeps {
   /** Project name (cwd basename) stamped into injected message headers. */
   project: string;
@@ -414,9 +453,9 @@ export function createBridgeServer(deps: BridgeDeps): BridgeServer {
       if (st.isSymbolicLink()) return sendJson(res, 403, { ok: false, error: "symlinks are not served" });
       if (!st.isFile()) return sendJson(res, 403, { ok: false, error: "not a regular file" });
       res.writeHead(200, {
-        "Content-Type": "application/octet-stream",
+        "Content-Type": fileContentType(clean),
         "Content-Length": st.size,
-        "Content-Disposition": `attachment; filename="${clean.replace(/"/g, "")}"`,
+        "Content-Disposition": fileDispositionHeader(clean, fileDisposition(clean)),
         "Cache-Control": "no-store",
       });
       const rs = createReadStream(target);

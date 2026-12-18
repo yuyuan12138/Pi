@@ -303,6 +303,22 @@
   .chip .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip .fsize { flex: none; color: var(--t2); }
 
+  /* inline PDF viewer card (collapsed by default; expands to a 70vh iframe) */
+  .pdfcard { display: block; max-width: 100%; margin: 4px 0; }
+  .pdfcard .pdfhead { display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
+    background: var(--raise); border: 1px solid var(--line-2); border-radius: 8px;
+    padding: 6px 10px; font: 12px var(--mono); color: var(--t0); }
+  .pdfcard .pdftoggle { flex: none; font: 11px var(--mono); color: var(--sig);
+    border: 1px solid var(--line); border-radius: 6px; padding: 2px 9px; cursor: pointer; }
+  .pdfcard .pdftoggle:hover { background: var(--raise-2); }
+  .pdfcard .pdfname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pdfcard .pdfdl { flex: none; font-size: 11px; color: var(--t2); text-decoration: none; }
+  .pdfcard .pdfdl:hover { color: var(--t0); }
+  .pdfcard .pdfbody { display: block; margin-top: 6px; }
+  .pdfcard .pdfbody[hidden] { display: none; }
+  .pdfcard .pdfbody iframe { display: block; width: 100%; height: 70vh; max-height: 70vh;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--raise); }
+
   /* ---------- live work panel ---------- */
   #panel {
     min-height: 0; display: flex; flex-direction: column;
@@ -3145,7 +3161,16 @@
       // Resolve against the current directory so links work under sub-path
       // deployments (e.g. nginx /pi-bridge/ with prefix stripped); "/" at root.
       const baseDir = location.pathname.endsWith("/") ? location.pathname : location.pathname.replace(/\/[^/]*$/, "/");
-      stash.push('<a href="' + baseDir + ref.replace(/^\//, "") + '" download target="_blank" rel="noopener noreferrer">' + ref + "</a>");
+      const href = baseDir + ref.replace(/^\//, "");
+      // PDFs get an inline collapsed viewer card (escape-first: every dynamic
+      // value passes mdEscape before entering the stash markup); everything
+      // else keeps the plain download link.
+      if (/\.pdf$/i.test(href)) {
+        const name = ref.split("/").pop() || ref;
+        stash.push(pdfCardHtml(href, name));
+        return pre + "\x00" + (stash.length - 1) + "\x00";
+      }
+      stash.push('<a href="' + href + '" download target="_blank" rel="noopener noreferrer">' + ref + "</a>");
       return pre + "\x00" + (stash.length - 1) + "\x00";
     });
     s = mdEmphasis(s);
@@ -3155,6 +3180,35 @@
     return s.split("\x00").join(""); // defensive: never emit control bytes
   }
   const mdUl = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/;
+  // Inline PDF viewer card for /file/*.pdf shares. Collapsed by default: a
+  // one-line header (toggle + escaped name + download link) and a hidden body
+  // holding the <iframe> preview. Built as a markup string for the mdInline
+  // stash, so EVERY dynamic value is mdEscape'd (same discipline as the link
+  // path); the Show/Hide toggle works via one delegated listener (below) —
+  // no inline handlers, no unescaped interpolation.
+  function pdfCardHtml(href, name) {
+    const safeHref = mdEscape(href);
+    const safeName = mdEscape(name);
+    return '<span class="pdfcard" data-pdfcard>' +
+      '<span class="pdfhead">' +
+      '<button type="button" class="pdftoggle" data-pdftoggle>Show</button>' +
+      '<span class="pdfname">' + safeName + '</span>' +
+      '<a class="pdfdl" href="' + safeHref + '" download target="_blank" rel="noopener noreferrer">download</a>' +
+      '</span>' +
+      '<span class="pdfbody" hidden><iframe src="' + safeHref + '" title="PDF preview: ' + safeName + '" loading="lazy"></iframe></span>' +
+      '</span>';
+  }
+  // One delegated listener for all PDF cards (cards arrive via markdown-
+  // rendered markup; delegation also covers cards added by future rebuilds).
+  document.addEventListener("click", (e) => {
+    const t = e.target instanceof Element ? e.target.closest("[data-pdftoggle]") : null;
+    if (!t) return;
+    e.preventDefault();
+    const body = t.closest("[data-pdfcard]")?.querySelector(".pdfbody");
+    if (!body) return;
+    body.hidden = !body.hidden;
+    t.textContent = body.hidden ? "Show" : "Hide";
+  });
   const mdTableSep = (l) => /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(l);
   function mdBlocks(lines, depth) {
     const out = [];

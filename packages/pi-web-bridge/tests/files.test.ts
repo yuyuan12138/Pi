@@ -131,11 +131,11 @@ describe("GET /file/<id> (outbox downloads)", () => {
   before(async () => { port = await listen(server); server.unref(); });
   after(() => { server.close(); rmSync(root, { recursive: true, force: true }); });
 
-  test("serves an outbox file as an attachment", async () => {
-    writeFileSync(join(outbox, "report.txt"), "SHARE-PAYLOAD");
-    const r = await fetch(`http://127.0.0.1:${port}/file/report.txt`);
+  test("serves a non-viewable outbox file as an attachment (octet-stream)", async () => {
+    writeFileSync(join(outbox, "report.zip"), "SHARE-PAYLOAD");
+    const r = await fetch(`http://127.0.0.1:${port}/file/report.zip`);
     assert.equal(r.status, 200);
-    assert.match(r.headers.get("content-disposition") ?? "", /^attachment; filename="report\.txt"$/);
+    assert.match(r.headers.get("content-disposition") ?? "", /^attachment; filename="report\.zip"$/);
     assert.equal(r.headers.get("content-type"), "application/octet-stream");
     assert.equal(await r.text(), "SHARE-PAYLOAD");
   });
@@ -195,5 +195,74 @@ describe("GET /file/<id> symlink + directory policy (own server)", () => {
     const r = await fetch(`http://127.0.0.1:${port}/file/ok.txt`);
     assert.equal(r.status, 200);
     assert.equal(await r.text(), "OK");
+  });
+});
+
+// ---------- inline viewable types: extension → content-type + disposition ----------
+describe("GET /file/<id> content-type / disposition mapping", () => {
+  const { server, outbox, root } = makeServer();
+  let port = 0;
+  before(async () => { port = await listen(server); server.unref(); });
+  after(() => { server.close(); rmSync(root, { recursive: true, force: true }); });
+
+  const cases: Array<[string, string, "inline" | "attachment"]> = [
+    ["paper.pdf", "application/pdf", "inline"],
+    ["PAPER.PDF", "application/pdf", "inline"],           // case-insensitive
+    ["notes.txt", "text/plain; charset=utf-8", "inline"],
+    ["readme.md", "text/plain; charset=utf-8", "inline"],
+    ["shot.png", "image/png", "inline"],
+    ["photo.jpg", "image/jpeg", "inline"],
+    ["photo.jpeg", "image/jpeg", "inline"],
+    ["anim.gif", "image/gif", "inline"],
+    ["pic.webp", "image/webp", "inline"],
+    ["data.zip", "application/octet-stream", "attachment"],
+    ["noext", "application/octet-stream", "attachment"],
+    ["archive.tar.gz", "application/octet-stream", "attachment"],
+    ["report.pdf.exe", "application/octet-stream", "attachment"], // double ext: last wins
+  ];
+  for (const [name, type, disp] of cases) {
+    test(`${name} -> ${type} / ${disp}`, async () => {
+      writeFileSync(join(outbox, name), "x");
+      const r = await fetch(`http://127.0.0.1:${port}/file/${encodeURIComponent(name)}`);
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get("content-type"), type);
+      assert.match(r.headers.get("content-disposition") ?? "", new RegExp(`^${disp}; filename="`));
+    });
+  }
+
+  test("guards stay intact for viewable types: traversal + Cache-Control + Chinese names", async () => {
+    writeFileSync(join(outbox, "报告.pdf"), "%PDF-1.4");
+    const r = await fetch(`http://127.0.0.1:${port}/file/${encodeURIComponent("报告.pdf")}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("content-type"), "application/pdf");
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    // sanitizeFilename rejects non-ASCII-safe ids only via exact-match rule:
+    // the encoded Chinese name round-trips and stays inline.
+    assert.match(r.headers.get("content-disposition") ?? "", /^inline; filename="/);
+    // traversal is still 403 even for a .pdf target
+    assert.equal((await fetch(`http://127.0.0.1:${port}/file/..%2F报告.pdf`)).status, 403);
+  });
+});
+
+// ---------- client: inline PDF viewer card ----------
+describe("index.html inline PDF viewer", () => {
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+
+  test("pdf /file/ links render a collapsed viewer card with an iframe", () => {
+    assert.match(html, /data-pdfcard/);
+    assert.match(html, /data-pdftoggle/);
+    assert.match(html, /\.pdf\$\/i\.test\(href\)/, "card only for .pdf hrefs");
+    assert.match(html, /<iframe src="' \+ safeHref \+ '" title="PDF preview/);
+    assert.match(html, /hidden><iframe/, "body is collapsed by default");
+    assert.match(html, /height: 70vh/);
+    assert.match(html, /pdfCardHtml\(href, name\)/);
+  });
+
+  test("escape-first: every dynamic value passes mdEscape; no innerHTML-free regression", () => {
+    assert.match(html, /const safeHref = mdEscape\(href\)/);
+    assert.match(html, /const safeName = mdEscape\(name\)/);
+    // toggle is delegated, not an inline handler
+    assert.ok(!/onclick=/i.test(html.split("pdfCardHtml")[1]?.split("function mdBlocks")[0] ?? ""), "no inline onclick in card markup");
+    assert.match(html, /addEventListener\("click"/);
   });
 });
